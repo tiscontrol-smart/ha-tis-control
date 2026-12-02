@@ -32,7 +32,7 @@ class TISSwitch(TISChannelEntity, SwitchEntity):
         return None if level is None else level > 0
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        self._set_level(100)
+        await self._async_set_level(100)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self._set_level(0)
+        await self._async_set_level(0)

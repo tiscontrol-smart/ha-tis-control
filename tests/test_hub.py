@@ -178,6 +178,10 @@ async def test_unavailable_and_back(hass: HomeAssistant, freezer, fake_gateway) 
     saved = gw.levels.pop((1, 5))
     _tick(hass, freezer)
     await hass.async_block_till_done(wait_background_tasks=True)
+    # one poll without an answer is a busy bus, not a dead module
+    assert hass.states.get("light.living_dimmer_main").state == STATE_ON
+    _tick(hass, freezer)
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get("light.living_dimmer_main").state == STATE_UNAVAILABLE
     assert hass.states.get("switch.living_dimmer_pump").state == STATE_UNAVAILABLE
     # curtain, scene and AC modules are not read, so they stay available
@@ -187,6 +191,27 @@ async def test_unavailable_and_back(hass: HomeAssistant, freezer, fake_gateway) 
     _tick(hass, freezer)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get("light.living_dimmer_main").state == STATE_ON
+
+
+async def test_a_lost_reply_is_read_again(hass: HomeAssistant, freezer, fake_gateway) -> None:
+    """On a real bus about one read in several is lost while a controller polls; the retry catches it."""
+    await _setup(hass)
+    gw = fake_gateway.instances[-1]
+    real_read = type(gw).read_channels
+    lost: list[tuple[int, int]] = []
+
+    async def lose_first(subnet: int, device: int, timeout: float = 2.0) -> list[int] | None:
+        if (subnet, device) not in lost:
+            lost.append((subnet, device))
+            return None
+        return await real_read(gw, subnet, device, timeout)
+
+    gw.read_channels = lose_first
+    for _ in range(3):
+        _tick(hass, freezer)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert hass.states.get("light.living_dimmer_main").state == STATE_ON
+    assert (1, 5) in lost
 
 
 async def test_scan_still_running_skips_the_next_tick(hass: HomeAssistant, freezer, fake_gateway) -> None:
@@ -224,6 +249,38 @@ async def test_turn_on_restores_level_set_elsewhere(hass: HomeAssistant, fake_ga
         "light", "turn_on", {ATTR_ENTITY_ID: "light.living_dimmer_spots"}, blocking=True
     )
     assert gw.sent[-1] == ("channel", 1, 5, 2, 30, 0)
+
+
+@patch("custom_components.tis_control.hub.CONFIRM_TIMEOUT", 0.01)
+async def test_a_lost_command_is_sent_again(hass: HomeAssistant, fake_gateway) -> None:
+    """On a real bus 2 in 10 commands were lost; an unconfirmed command is sent again."""
+    await _setup(hass)
+    gw = fake_gateway.instances[-1]
+    fake_gateway.lose_commands = 2
+    await hass.services.async_call(
+        "light", "turn_on", {ATTR_ENTITY_ID: "light.living_dimmer_spots", "brightness": 128}, blocking=True
+    )
+    assert gw.sent[-3:] == [("channel", 1, 5, 2, 50, 0)] * 3
+    assert gw.levels[(1, 5)][1] == 50
+    assert hass.states.get("light.living_dimmer_spots").attributes["brightness"] == 128
+
+    sent = len(gw.sent)
+    await hass.services.async_call("switch", "turn_off", {ATTR_ENTITY_ID: "switch.living_dimmer_pump"}, blocking=True)
+    assert len(gw.sent) == sent + 1  # confirmed at once: sent once
+
+
+@patch("custom_components.tis_control.hub.CONFIRM_TIMEOUT", 0.01)
+async def test_unconfirmed_command_raises(hass: HomeAssistant, fake_gateway) -> None:
+    await _setup(hass)
+    gw = fake_gateway.instances[-1]
+    fake_gateway.lose_commands = 3
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call(
+            "light", "turn_off", {ATTR_ENTITY_ID: "light.living_dimmer_main"}, blocking=True
+        )
+    assert err.value.translation_key == "no_confirmation"
+    assert gw.sent[-3:] == [("channel", 1, 5, 1, 0, 0)] * 3
+    assert hass.states.get("light.living_dimmer_main").state == STATE_ON  # not shown as done
 
 
 @pytest.mark.parametrize(

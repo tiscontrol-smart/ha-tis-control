@@ -22,6 +22,7 @@ class FakeGateway:
     instances: list[FakeGateway] = []
     fail_connect = False
     fail_send = False
+    lose_commands = 0
     modules: list[DiscoveredDevice] = []
 
     def __init__(self, host: str, port: int = 6000, **_: object) -> None:
@@ -63,6 +64,13 @@ class FakeGateway:
 
     def set_channel(self, subnet: int, device: int, channel: int, level: int, ramp_seconds: int = 0) -> None:
         self._send("channel", subnet, device, channel, level, ramp_seconds)
+        # Like a real module: confirm on the bus at once, unless the bus "lost" this command.
+        if FakeGateway.lose_commands:
+            FakeGateway.lose_commands -= 1
+            return
+        if (subnet, device) in self.levels:
+            self.levels[(subnet, device)][channel - 1] = level
+            self.push((subnet, device), OpCode.SINGLE_CHANNEL_REPLY, bytes([channel, 0xF8, level]))
 
     def run_scene(self, subnet: int, device: int, area: int, number: int) -> None:
         self._send("scene", subnet, device, area, number)
@@ -85,6 +93,7 @@ def fake_gateway() -> Generator[type[FakeGateway]]:
     FakeGateway.instances = []
     FakeGateway.fail_connect = False
     FakeGateway.fail_send = False
+    FakeGateway.lose_commands = 0
     FakeGateway.modules = [
         DiscoveredDevice(1, 5, lookup(0x0258), "Living Dimmer"),
         DiscoveredDevice(1, 10, lookup(0x0077), ""),

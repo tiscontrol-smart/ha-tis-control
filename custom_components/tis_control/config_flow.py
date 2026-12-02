@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
-from tis_smartbus import DEFAULT_PORT, DiscoveredDevice, TISConnectionError, TISGateway
+from tis_smartbus import DEFAULT_PORT, Category, DiscoveredDevice, TISConnectionError, TISGateway
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
@@ -17,6 +17,34 @@ from .const import CONF_DEVICES, CONF_STUDIO_JSON, DISCOVERY_TIMEOUT, DOMAIN, MA
 from .device_list import InvalidDeviceList, from_discovery, from_studio_json, has_outputs
 
 _LOGGER = logging.getLogger(__name__)
+
+# On a busy bus one discovery pass now and then misses a whole module (measured on a real site: 3 passes
+# in 6 missed one output module); any two passes together found them all.
+DISCOVERY_PASSES = 2
+
+
+async def _async_discover(gateway: TISGateway) -> list[DiscoveredDevice]:
+    """Ask the bus DISCOVERY_PASSES times and merge what answered, keeping any module name heard.
+
+    Sites sometimes have two devices on one address (measured: a 4-channel dimmer and a touch panel both
+    at 1.60), and a pass records whichever answered first. A module Home Assistant can control wins over
+    one it cannot, so a panel never hides a dimmer.
+    """
+    found: dict[tuple[int, int], DiscoveredDevice] = {}
+    for _ in range(DISCOVERY_PASSES):
+        for module in await gateway.discover(DISCOVERY_TIMEOUT):
+            known = found.get(module.address)
+            if known is None or (_controllable(module) and not _controllable(known)):
+                if known is not None and not module.name:
+                    module.name = known.name
+                found[module.address] = module
+            elif module.name and not known.name:
+                known.name = module.name
+    return sorted(found.values(), key=lambda m: m.address)
+
+
+def _controllable(module: DiscoveredDevice) -> bool:
+    return has_outputs(module) or module.device_type.category is Category.HVAC
 
 
 class TISConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -39,7 +67,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             gateway = TISGateway(self._host, self._port)
             try:
                 await gateway.connect()
-                self._found = await gateway.discover(DISCOVERY_TIMEOUT)
+                self._found = await _async_discover(gateway)
                 await self._count_channels(gateway)
             except TISConnectionError:
                 errors["base"] = "cannot_connect"

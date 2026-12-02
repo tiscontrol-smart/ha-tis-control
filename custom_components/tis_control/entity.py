@@ -68,10 +68,18 @@ class TISChannelEntity(TISEntity):
         """Return if the module answers and this channel's level is known."""
         return super().available and self.level is not None
 
-    def _set_level(self, level: int, transition: float | None = None) -> None:
-        self._command(
-            self.hub.gateway.set_channel, *self.address, self.channel, level, round(transition or 0)
-        )
-        # The module confirms on the bus within ~0.1 s; show the new state right away.
-        self.hub.set_level((*self.address, self.channel), level)
+    async def _async_set_level(self, level: int, transition: float | None = None) -> None:
+        key = (*self.address, self.channel)
+        try:
+            confirmed = await self.hub.async_set_channel(key, level, round(transition or 0))
+        except TISConnectionError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="cannot_send") from err
+        if not confirmed:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="no_confirmation",
+                translation_placeholders={"module": f"{self.address[0]}.{self.address[1]}"},
+            )
+        # The confirmation already updated the level; a fade reports where it is, so show the target.
+        self.hub.set_level(key, level)
         self.async_write_ha_state()

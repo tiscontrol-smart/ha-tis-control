@@ -17,6 +17,18 @@ POLL_INTERVAL = timedelta(seconds=30)
 # leave the last replies of a 30-module site outside the read timeout. Four at a time keeps each read's
 # wait near 0.3 s and still reads 60 modules in about 4 s, well inside POLL_INTERVAL.
 MAX_PARALLEL_READS = 4
+
+# A busy bus loses some replies (measured on a real site: a controller polling its own subnet every second
+# costs other readers many of theirs). A failed read is retried once at once, and a module that answered
+# before only counts as gone after this many polls in a row without an answer.
+READ_ATTEMPTS = 2
+MISSES_BEFORE_UNAVAILABLE = 2
+
+# The same busy bus loses commands too (measured: 2 in 10). A module confirms a channel command within
+# about 0.1 s, so a command without a confirmation is sent again; setting a level twice is harmless.
+SEND_ATTEMPTS = 3
+CONFIRM_TIMEOUT = 0.5
+
 # Long enough to also catch modules that only show up through their own periodic broadcasts.
 DISCOVERY_TIMEOUT = 8.0
 

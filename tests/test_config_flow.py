@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 from tis_smartbus import DiscoveredDevice, lookup
 
@@ -48,6 +49,52 @@ async def test_discovered_devices(hass: HomeAssistant, fake_gateway) -> None:
     assert devices[0]["module"] == "Living Dimmer" and devices[0]["dimmable"] is True
     assert any(d["type"] == "climate" for d in devices)
     assert fake_gateway.instances[0].closed  # the discovery connection; the entry then opens its own
+
+
+async def test_module_missed_by_one_discovery_pass_is_kept(hass: HomeAssistant, fake_gateway) -> None:
+    """On the office bus one pass in two missed a whole module; the second pass brings it back."""
+    passes = [fake_gateway.modules[1:], fake_gateway.modules[:1]]  # the dimmer only answers the 2nd pass
+
+    async def discover(self, timeout: float = 3.0):
+        return list(passes.pop(0))
+
+    with patch.object(fake_gateway, "discover", discover):
+        result = await _start(hass)
+    assert result["description_placeholders"] == {"count": "3"}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "discovered"})
+    assert [d["type"] for d in result["data"][CONF_DEVICES]].count("light") == 6
+
+
+async def test_a_panel_on_the_same_address_does_not_hide_a_dimmer(hass: HomeAssistant, fake_gateway) -> None:
+    """Office bus: a dimmer and a touch panel both at 1.60; whichever answered first won a pass."""
+    dimmer = DiscoveredDevice(1, 5, lookup(0x0258), "")
+    panel = DiscoveredDevice(1, 5, lookup(0x8096), "Hall panel")
+    rest = fake_gateway.modules[1:]
+    passes = [[dimmer, *rest], [panel, *rest]]
+    for order in (passes, passes[::-1]):
+        queue = list(order)
+
+        async def discover(self, timeout: float = 3.0, queue=queue):
+            return list(queue.pop(0))
+
+        with patch.object(fake_gateway, "discover", discover):
+            result = await _start(hass)
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "discovered"})
+        lights = [d for d in result["data"][CONF_DEVICES] if d["type"] == "light"]
+        assert len(lights) == 6 and lights[0]["module"] == "Hall panel"
+        await hass.config_entries.async_remove(result["result"].entry_id)
+
+
+async def test_second_gateway_of_a_configured_site(hass: HomeAssistant, fake_gateway) -> None:
+    """Every gateway of a site reaches the same modules: one entry covers them all."""
+    result = await _start(hass)
+    await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "discovered"})
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "192.168.1.51", CONF_PORT: 6000}
+    )
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "discovered"})
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "already_configured"
 
 
 async def test_studio_import(hass: HomeAssistant, fake_gateway) -> None:

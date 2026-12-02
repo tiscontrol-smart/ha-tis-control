@@ -69,7 +69,7 @@ class TISLight(TISChannelEntity, LightEntity):
             level = current
         else:
             level = self.hub.last_on.get((*self.address, self.channel), 100)
-        self._set_level(level, kwargs.get(ATTR_TRANSITION))
+        await self._async_set_level(level, kwargs.get(ATTR_TRANSITION))
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self._set_level(0, kwargs.get(ATTR_TRANSITION))
+        await self._async_set_level(0, kwargs.get(ATTR_TRANSITION))

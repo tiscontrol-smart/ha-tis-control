@@ -16,7 +16,16 @@ from tis_smartbus import commands as cmd
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 
-from .const import KIND_LIGHT, KIND_SWITCH, MAX_PARALLEL_READS, POLL_INTERVAL
+from .const import (
+    CONFIRM_TIMEOUT,
+    KIND_LIGHT,
+    KIND_SWITCH,
+    MAX_PARALLEL_READS,
+    MISSES_BEFORE_UNAVAILABLE,
+    POLL_INTERVAL,
+    READ_ATTEMPTS,
+    SEND_ATTEMPTS,
+)
 
 if TYPE_CHECKING:
     from . import TISConfigEntry
@@ -61,6 +70,10 @@ class TISHub:
         self._read_slots = asyncio.Semaphore(MAX_PARALLEL_READS)
         # Loop time of the last level telegram heard from each module.
         self._heard: dict[Address, float] = {}
+        # Polls in a row in which each module did not answer.
+        self._misses: dict[Address, int] = {}
+        # Channel commands waiting for the module's confirmation: (level, future) per channel.
+        self._pending: dict[tuple[int, int, int], list[tuple[int, asyncio.Future[None]]]] = defaultdict(list)
         self._scan: asyncio.Task[None] | None = None
 
     async def async_start(self) -> None:
@@ -126,23 +139,32 @@ class TISHub:
         The library hands each status reply to the bus listeners as it arrives, so _on_telegram has already
         stored the levels, in bus order; this only decides availability, as soon as this module's own read
         ends. A module heard on the bus while its read was pending is online, even if the read itself timed
-        out.
+        out. A lost reply is read again once, and a module that answered before is only reported gone after
+        MISSES_BEFORE_UNAVAILABLE polls in a row without an answer, so a busy bus does not make it flap.
         """
-        async with self._read_slots:  # a few at a time: each timeout runs from its send
-            sent = self.hass.loop.time()
-            levels = await self.gateway.read_channels(*address)
-        if levels is None and self._heard.get(address, -math.inf) >= sent:
-            return
+        started = self.hass.loop.time()
+        levels: list[int] | None = None
+        for _ in range(READ_ATTEMPTS):
+            async with self._read_slots:  # a few at a time: each timeout runs from its send
+                levels = await self.gateway.read_channels(*address)
+            if levels is not None or self._heard.get(address, -math.inf) >= started:
+                break
         was_online = self.online.get(address)
-        self.online[address] = levels is not None
-        if levels is None:
-            if was_online is not False:
-                _LOGGER.info("TIS module %s.%s is not answering", *address)
-                self._notify(address)
+        if levels is not None or self._heard.get(address, -math.inf) >= started:
+            self._misses[address] = 0
+            self.online[address] = True
+            if was_online is False:
+                _LOGGER.info("TIS module %s.%s is answering again", *address)
+            self._notify(address)
             return
-        if was_online is False:
-            _LOGGER.info("TIS module %s.%s is answering again", *address)
-        self._notify(address)
+        misses = self._misses[address] = self._misses.get(address, 0) + 1
+        if was_online and misses < MISSES_BEFORE_UNAVAILABLE:
+            _LOGGER.debug("TIS module %s.%s missed a poll (%s in a row)", *address, misses)
+            return
+        self.online[address] = False
+        if was_online is not False:
+            _LOGGER.info("TIS module %s.%s is not answering", *address)
+            self._notify(address)
 
     @callback
     def _on_telegram(self, tel: Telegram) -> None:
@@ -152,10 +174,19 @@ class TISHub:
         changed = False
         levels = cmd.decode_channel_levels(tel.opcode, tel.content)
         for item in levels:
-            self.set_level((*address, item.channel), item.level)
+            key = (*address, item.channel)
+            self.set_level(key, item.level)
             changed = True
+            # A command reply confirms our command whatever level it reports (a fade reports where it is);
+            # a status reply confirms it once the channel is at the level we asked for.
+            for level, future in self._pending.get(key, ()):
+                if not future.done() and (
+                    tel.opcode == OpCode.SINGLE_CHANNEL_REPLY or item.level == level
+                ):
+                    future.set_result(None)
         if levels:
             self._heard[address] = self.hass.loop.time()
+            self._misses[address] = 0
         if tel.opcode == OpCode.PANEL_CONTROL_REPLY:
             field = cmd.decode_panel(tel.content)
             if field is not None:
@@ -167,6 +198,31 @@ class TISHub:
             _LOGGER.info("TIS module %s.%s is answering again", *address)
         self.online[address] = True
         self._notify(address)
+
+    async def async_set_channel(self, key: tuple[int, int, int], level: int, ramp_seconds: int = 0) -> bool:
+        """Set a channel and wait for the module to confirm it, sending again if the bus lost it.
+
+        Returns False when no confirmation came after SEND_ATTEMPTS sends. Raises TISConnectionError when
+        the connection is closed.
+        """
+        for attempt in range(1, SEND_ATTEMPTS + 1):
+            future: asyncio.Future[None] = self.hass.loop.create_future()
+            waiter = (level, future)
+            self._pending[key].append(waiter)
+            try:
+                self.gateway.set_channel(*key, level, ramp_seconds)
+                try:
+                    async with asyncio.timeout(CONFIRM_TIMEOUT):
+                        await future
+                except TimeoutError:
+                    _LOGGER.debug("TIS %s.%s channel %s: no confirmation (send %s)", *key, attempt)
+                    continue
+                return True
+            finally:
+                self._pending[key].remove(waiter)
+                if not self._pending[key]:
+                    del self._pending[key]
+        return False
 
     @callback
     def set_level(self, key: tuple[int, int, int], level: int) -> None:

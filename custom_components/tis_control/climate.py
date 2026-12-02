@@ -15,7 +15,7 @@ from homeassistant.components.climate import (
     ClimateEntityFeature,
     HVACMode,
 )
-from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
+from homeassistant.const import ATTR_TEMPERATURE, MAJOR_VERSION, MINOR_VERSION, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -36,6 +36,8 @@ HA_TO_MODE = {v: k for k, v in MODE_TO_HA.items()}
 FAN_TO_HA = {FanSpeed.AUTO: FAN_AUTO, FanSpeed.LOW: FAN_LOW, FanSpeed.MEDIUM: FAN_MEDIUM, FanSpeed.HIGH: FAN_HIGH}
 HA_TO_FAN = {v: k for k, v in FAN_TO_HA.items()}
 
+NATIVE_UNITS = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11)
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: TISConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
@@ -55,7 +57,6 @@ class TISClimate(TISEntity, ClimateEntity):
 
     _attr_hvac_modes = [HVACMode.OFF, *MODE_TO_HA.values()]
     _attr_fan_modes = list(FAN_TO_HA.values())
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = 1
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -93,10 +94,25 @@ class TISClimate(TISEntity, ClimateEntity):
         except ValueError:
             return None
 
-    @property
-    def target_temperature(self) -> float | None:
+    def _setpoint(self) -> float | None:
         kind = PanelType.HEAT_SETPOINT if self.hvac_mode == HVACMode.HEAT else PanelType.COOL_SETPOINT
         return self._state.get(kind)
+
+    # Home Assistant 2026.11 renamed the unit and setpoint to native_*; the old names stop working in
+    # 2027.11. Use whichever this Home Assistant has, so older installs keep working too.
+    if NATIVE_UNITS:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def native_target_temperature(self) -> float | None:
+            return self._setpoint()
+
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def target_temperature(self) -> float | None:
+            return self._setpoint()
 
     def _send(self, kind: PanelType, value: int) -> None:
         self._command(self.hub.gateway.panel, *self.address, kind, value)
