@@ -4,7 +4,9 @@ rules:
     status: exempt
     comment: The integration registers no service actions.
   appropriate-polling: done
-  brands: todo
+  brands:
+    status: done
+    comment: icon and logo ship in custom_components/tis_control/brand.
   common-modules: done
   config-flow-test-coverage: done
   config-flow: done
@@ -24,9 +26,7 @@ rules:
   unique-config-entry: done
 
   # Silver
-  action-exceptions:
-    status: exempt
-    comment: The integration registers no service actions.
+  action-exceptions: done
   config-entry-unloading: done
   docs-configuration-parameters:
     status: exempt

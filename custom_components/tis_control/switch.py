@@ -10,7 +10,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import TISConfigEntry
 from .const import KIND_SWITCH
-from .entity import TISEntity
+from .entity import TISChannelEntity
 
 # Commands are single UDP datagrams and state is pushed, so nothing needs throttling.
 PARALLEL_UPDATES = 0
@@ -25,19 +25,14 @@ async def async_setup_entry(
     )
 
 
-class TISSwitch(TISEntity, SwitchEntity):
+class TISSwitch(TISChannelEntity, SwitchEntity):
     @property
     def is_on(self) -> bool | None:
-        level = self.hub.channels.get((*self.address, self.spec["channel"]))
+        level = self.level
         return None if level is None else level > 0
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        self._set(100)
+        self._set_level(100)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self._set(0)
-
-    def _set(self, level: int) -> None:
-        self.hub.gateway.set_channel(*self.address, self.spec["channel"], level)
-        self.hub.channels[(*self.address, self.spec["channel"])] = level
-        self.async_write_ha_state()
+        self._set_level(0)

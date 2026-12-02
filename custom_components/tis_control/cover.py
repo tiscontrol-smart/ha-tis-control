@@ -47,6 +47,6 @@ class TISCover(TISEntity, CoverEntity):
         self._send(CurtainAction.STOP, closed=self._attr_is_closed)
 
     def _send(self, action: CurtainAction, closed: bool | None) -> None:
-        self.hub.gateway.curtain(*self.address, self.spec["channel"], action)
+        self._command(self.hub.gateway.curtain, *self.address, self.spec["channel"], action)
         self._attr_is_closed = closed
         self.async_write_ha_state()

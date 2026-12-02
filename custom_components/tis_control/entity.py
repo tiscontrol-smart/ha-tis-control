@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
+from tis_smartbus import TISConnectionError
+
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
@@ -36,4 +40,38 @@ class TISEntity(Entity):
         return self.hub.is_online(self.address)
 
     async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
         self.async_on_remove(self.hub.subscribe(self.address, self.async_write_ha_state))
+
+    def _command(self, send: Callable[..., None], *args: Any) -> None:
+        """Send one telegram, turning a closed bus connection into an error the user sees."""
+        try:
+            send(*args)
+        except TISConnectionError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="cannot_send") from err
+
+
+class TISChannelEntity(TISEntity):
+    """An output channel whose level is read back from the module."""
+
+    def __init__(self, hub: TISHub, entry_id: str, spec: dict[str, Any]) -> None:
+        super().__init__(hub, entry_id, spec)
+        self.channel: int = spec["channel"]
+
+    @property
+    def level(self) -> int | None:
+        """Return the channel level, 0-100, or None until it has been heard."""
+        return self.hub.channels.get((*self.address, self.channel))
+
+    @property
+    def available(self) -> bool:
+        """Return if the module answers and this channel's level is known."""
+        return super().available and self.level is not None
+
+    def _set_level(self, level: int, transition: float | None = None) -> None:
+        self._command(
+            self.hub.gateway.set_channel, *self.address, self.channel, level, round(transition or 0)
+        )
+        # The module confirms on the bus within ~0.1 s; show the new state right away.
+        self.hub.set_level((*self.address, self.channel), level)
+        self.async_write_ha_state()

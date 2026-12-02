@@ -13,7 +13,7 @@ from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig
 
-from .const import CONF_DEVICES, CONF_STUDIO_JSON, DISCOVERY_TIMEOUT, DOMAIN
+from .const import CONF_DEVICES, CONF_STUDIO_JSON, DISCOVERY_TIMEOUT, DOMAIN, MAX_PARALLEL_READS
 from .device_list import InvalidDeviceList, from_discovery, from_studio_json, has_outputs
 
 _LOGGER = logging.getLogger(__name__)
@@ -135,12 +135,31 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _count_channels(self, gateway: TISGateway) -> None:
         """Ask each output module how many channels it has (read-only)."""
         modules = [m for m in self._found if has_outputs(m)]
-        replies = await asyncio.gather(*(gateway.read_channels(m.subnet, m.device) for m in modules))
+        # A few at a time, like the hub: the bus answers one read after another, so asking every
+        # module at once would leave the last replies of a big site outside the read timeout.
+        slots = asyncio.Semaphore(MAX_PARALLEL_READS)
+
+        async def read(module: DiscoveredDevice) -> list[int] | None:
+            async with slots:
+                return await gateway.read_channels(module.subnet, module.device)
+
+        replies = await asyncio.gather(*(read(m) for m in modules))
         self._channel_counts = {
             m.address: len(levels) for m, levels in zip(modules, replies, strict=True) if levels
         }
 
+    def _site_already_configured(self, devices: list[dict[str, Any]]) -> bool:
+        """Return True if an existing entry already has any of these modules."""
+        found = {(d["subnet"], d["device"]) for d in devices}
+        return any(
+            found & {(d["subnet"], d["device"]) for d in entry.data[CONF_DEVICES]}
+            for entry in self._async_current_entries(include_ignore=False)
+        )
+
     def _create(self, devices: list[dict[str, Any]]) -> ConfigFlowResult:
+        if self._site_already_configured(devices):
+            # Every gateway of a site reaches the same modules: one entry covers them all.
+            return self.async_abort(reason="already_configured")
         return self.async_create_entry(
             title=f"TIS gateway {self._host}",
             data={CONF_HOST: self._host, CONF_PORT: self._port, CONF_DEVICES: devices},

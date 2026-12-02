@@ -29,4 +29,6 @@ class TISScene(TISEntity, ButtonEntity):
         return True  # a scene module is not polled; firing is fire-and-forget
 
     async def async_press(self) -> None:
-        self.hub.gateway.run_scene(*self.address, self.spec.get("area", 1), self.spec.get("scene", 1))
+        self._command(
+            self.hub.gateway.run_scene, *self.address, self.spec.get("area", 1), self.spec.get("scene", 1)
+        )

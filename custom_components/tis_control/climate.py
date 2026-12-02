@@ -99,7 +99,7 @@ class TISClimate(TISEntity, ClimateEntity):
         return self._state.get(kind)
 
     def _send(self, kind: PanelType, value: int) -> None:
-        self.hub.gateway.panel(*self.address, kind, value)
+        self._command(self.hub.gateway.panel, *self.address, kind, value)
         self._state[kind] = value
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:

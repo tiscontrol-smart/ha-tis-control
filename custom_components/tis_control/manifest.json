@@ -1,6 +1,10 @@
 {
   "domain": "tis_control",
   "name": "TIS Control",
+  "categories": [
+    "lighting.lighting_systems",
+    "hubs_protocols.building_automation"
+  ],
   "codeowners": [
     "@mohamedalshourafa-del"
   ],
@@ -15,5 +19,5 @@
   "requirements": [
     "tis-smartbus==0.1.3"
   ],
-  "version": "0.2.1"
+  "version": "0.3.0"
 }

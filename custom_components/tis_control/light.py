@@ -13,13 +13,16 @@ from homeassistant.components.light import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util.color import brightness_to_value, value_to_brightness
 
 from . import TISConfigEntry
 from .const import KIND_LIGHT
-from .entity import TISEntity
+from .entity import TISChannelEntity
 
 # Commands are single UDP datagrams and state is pushed, so nothing needs throttling.
 PARALLEL_UPDATES = 0
+
+LEVEL_SCALE = (1, 100)
 
 
 async def async_setup_entry(
@@ -31,58 +34,42 @@ async def async_setup_entry(
     )
 
 
-def _to_ha(level: int) -> int:
-    return round(level * 255 / 100)
-
-
-def _to_tis(brightness: int) -> int:
-    return max(1, round(brightness * 100 / 255))
-
-
-class TISLight(TISEntity, LightEntity):
+class TISLight(TISChannelEntity, LightEntity):
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
-        self._channel: int = self.spec["channel"]
         if self.spec.get("dimmable"):
             self._attr_color_mode = ColorMode.BRIGHTNESS
             self._attr_supported_features = LightEntityFeature.TRANSITION
         else:
             self._attr_color_mode = ColorMode.ONOFF
         self._attr_supported_color_modes = {self._attr_color_mode}
-        self._last_on_level = 100
 
     @property
-    def _level(self) -> int | None:
-        return self.hub.channels.get((*self.address, self._channel))
+    def _dimmable(self) -> bool:
+        return self._attr_color_mode is ColorMode.BRIGHTNESS
 
     @property
     def is_on(self) -> bool | None:
-        level = self._level
+        level = self.level
         return None if level is None else level > 0
 
     @property
     def brightness(self) -> int | None:
-        level = self._level
-        if level is None or self._attr_color_mode is ColorMode.ONOFF:
+        level = self.level
+        if level is None or not self._dimmable:
             return None
-        if level > 0:
-            self._last_on_level = level
-        return _to_ha(level)
+        return value_to_brightness(LEVEL_SCALE, level) if level else 0
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        if ATTR_BRIGHTNESS in kwargs and self._attr_color_mode is ColorMode.BRIGHTNESS:
-            level = _to_tis(kwargs[ATTR_BRIGHTNESS])
-        elif self._attr_color_mode is ColorMode.BRIGHTNESS:
-            level = self._last_on_level
-        else:
+        if not self._dimmable:
             level = 100
-        self._set(level, kwargs.get(ATTR_TRANSITION))
+        elif ATTR_BRIGHTNESS in kwargs:
+            level = max(1, round(brightness_to_value(LEVEL_SCALE, kwargs[ATTR_BRIGHTNESS])))
+        elif (current := self.level) and current > 0:
+            level = current
+        else:
+            level = self.hub.last_on.get((*self.address, self.channel), 100)
+        self._set_level(level, kwargs.get(ATTR_TRANSITION))
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        self._set(0, kwargs.get(ATTR_TRANSITION))
-
-    def _set(self, level: int, transition: float | None) -> None:
-        self.hub.gateway.set_channel(*self.address, self._channel, level, round(transition or 0))
-        # The module confirms with a 0x0032 reply; show the new state now so the UI does not lag.
-        self.hub.channels[(*self.address, self._channel)] = level
-        self.async_write_ha_state()
+        self._set_level(0, kwargs.get(ATTR_TRANSITION))

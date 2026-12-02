@@ -48,9 +48,17 @@
       "unknown": "Unexpected error"
     },
     "abort": {
-      "already_configured": "Device is already configured",
+      "already_configured": "This TIS site is already set up",
       "nothing_controllable": "Modules were found, but none with outputs Home Assistant can control yet. Import the device list from TIS Studio instead.",
       "reconfigure_successful": "Re-configuration was successful"
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Could not open the TIS bus connection to {host}"
+    },
+    "cannot_send": {
+      "message": "Could not send the command to the TIS bus"
     }
   }
 }

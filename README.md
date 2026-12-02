@@ -14,7 +14,13 @@ devices, and changes made anywhere (wall switches, panels, the TIS app) appear i
 
 ## Install
 
-**With HACS** (recommended): HACS → ⋮ → *Custom repositories* → add
+**From the Marketplace** (Home Assistant 2026.11 or newer, recommended): click
+
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=tiscontrol-smart&repository=ha-tis-control&category=integration)
+
+→ install **TIS Control** → restart Home Assistant.
+
+**With HACS** (Home Assistant before 2026.11): HACS → ⋮ → *Custom repositories* → add
 `https://github.com/tiscontrol-smart/ha-tis-control` as an *Integration* → install **TIS Control** →
 restart Home Assistant.
 
@@ -55,15 +61,17 @@ To change the gateway address later: **TIS Control → ⋮ → Reconfigure**.
 
 ## Removing
 
-**Settings → Devices & services → TIS Control → ⋮ → Delete**, then remove it in HACS if you installed it
-there.
+**Settings → Devices & services → TIS Control → ⋮ → Delete**, then remove it in the Marketplace (or HACS)
+where you installed it.
 
 ## Troubleshooting
 
 - **No modules answered**: check the gateway IP, and that Home Assistant is on the same network and can
   receive UDP port 6000 (Docker: use host networking).
 - **A module shows unavailable**: it stopped answering status reads. Check its bus connection; it comes
-  back by itself.
+  back by itself. Large sites are read four modules at a time, so every module gets its answer in.
+- **"Could not send the command to the TIS bus"**: the integration's bus connection is closed. Reload it
+  (TIS Control → ⋮ → Reload).
 - **Download diagnostics** (TIS Control → ⋮) and attach the file when opening an issue.
 
 ## How it works

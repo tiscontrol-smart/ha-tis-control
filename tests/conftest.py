@@ -6,7 +6,7 @@ from collections.abc import Callable, Generator
 from unittest.mock import patch
 
 import pytest
-from tis_smartbus import DiscoveredDevice, OpCode, Telegram, lookup
+from tis_smartbus import DiscoveredDevice, OpCode, Telegram, TISConnectionError, lookup
 
 pytest_plugins = "pytest_homeassistant_custom_component"
 
@@ -21,6 +21,7 @@ class FakeGateway:
 
     instances: list[FakeGateway] = []
     fail_connect = False
+    fail_send = False
     modules: list[DiscoveredDevice] = []
 
     def __init__(self, host: str, port: int = 6000, **_: object) -> None:
@@ -30,16 +31,16 @@ class FakeGateway:
         self.levels = {(1, 5): [100, 0, 40, 0, 0, 0], (4, 200): [0] * 20}
         self.listeners: list[Callable[[Telegram], None]] = []
         self.closed = False
+        self.close_calls = 0
         FakeGateway.instances.append(self)
 
     async def connect(self) -> None:
-        from tis_smartbus import TISConnectionError
-
         if FakeGateway.fail_connect:
             raise TISConnectionError("boom")
 
     async def close(self) -> None:
         self.closed = True
+        self.close_calls += 1
 
     def add_listener(self, listener: Callable[[Telegram], None]) -> Callable[[], None]:
         self.listeners.append(listener)
@@ -49,19 +50,28 @@ class FakeGateway:
         return list(FakeGateway.modules)
 
     async def read_channels(self, subnet: int, device: int, timeout: float = 2.0) -> list[int] | None:
-        return self.levels.get((subnet, device))
+        # Like the library: the status reply goes to the bus listeners as well as to the reader.
+        current = self.levels.get((subnet, device))
+        if current is not None:
+            self.push((subnet, device), OpCode.CHANNEL_STATUS_REPLY, bytes([len(current), *current]))
+        return current
+
+    def _send(self, *telegram: object) -> None:
+        if FakeGateway.fail_send:
+            raise TISConnectionError("not connected")
+        self.sent.append(telegram)
 
     def set_channel(self, subnet: int, device: int, channel: int, level: int, ramp_seconds: int = 0) -> None:
-        self.sent.append(("channel", subnet, device, channel, level, ramp_seconds))
+        self._send("channel", subnet, device, channel, level, ramp_seconds)
 
     def run_scene(self, subnet: int, device: int, area: int, number: int) -> None:
-        self.sent.append(("scene", subnet, device, area, number))
+        self._send("scene", subnet, device, area, number)
 
     def curtain(self, subnet: int, device: int, channel: int, action) -> None:
-        self.sent.append(("curtain", subnet, device, channel, int(action)))
+        self._send("curtain", subnet, device, channel, int(action))
 
     def panel(self, subnet: int, device: int, kind, value: int) -> None:
-        self.sent.append(("panel", subnet, device, int(kind), value))
+        self._send("panel", subnet, device, int(kind), value)
 
     def push(self, src: tuple[int, int], opcode: int, content: bytes) -> None:
         """Simulate a telegram heard on the bus."""
@@ -74,6 +84,7 @@ class FakeGateway:
 def fake_gateway() -> Generator[type[FakeGateway]]:
     FakeGateway.instances = []
     FakeGateway.fail_connect = False
+    FakeGateway.fail_send = False
     FakeGateway.modules = [
         DiscoveredDevice(1, 5, lookup(0x0258), "Living Dimmer"),
         DiscoveredDevice(1, 10, lookup(0x0077), ""),
