@@ -14,15 +14,15 @@ devices, and changes made anywhere (wall switches, panels, the TIS app) appear i
 
 ## Install
 
-**From the Marketplace** (Home Assistant 2026.11 or newer, recommended): click
+**From the Marketplace or HACS** (recommended): open the Marketplace (Home Assistant 2026.11 or newer)
+or HACS (older versions), search for **TIS Control** → install → restart Home Assistant.
+Or open it straight away:
 
 [![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=tiscontrol-smart&repository=ha-tis-control&category=integration)
 
-→ install **TIS Control** → restart Home Assistant.
-
-**With HACS** (Home Assistant before 2026.11): HACS → ⋮ → *Custom repositories* → add
-`https://github.com/tiscontrol-smart/ha-tis-control` as an *Integration* → install **TIS Control** →
-restart Home Assistant.
+**As a custom repository** (only if the search does not find it): HACS → ⋮ → *Custom repositories* →
+add `https://github.com/tiscontrol-smart/ha-tis-control` as an *Integration* → install
+**TIS Control** → restart Home Assistant.
 
 **Manually**: copy `custom_components/tis_control` into your Home Assistant `config/custom_components/`
 folder and restart.
