@@ -1,6 +1,8 @@
-"""The TIS Control integration: TIS SmartBus lighting, curtains, AC and scenes, locally."""
+"""The TIS Control integration: TIS SmartBus lighting, curtains, AC and scenes, and VRF units, locally."""
 
 from __future__ import annotations
+
+from typing import cast
 
 from tis_smartbus import TISConnectionError, TISGateway
 
@@ -8,16 +10,44 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import device_registry as dr
 
-from .const import CONF_DEVICES, DOMAIN
+from .const import (
+    CONF_CAPABILITIES,
+    CONF_DEVICES,
+    CONF_GATEWAYS,
+    CONF_KIND,
+    CONF_UNITS,
+    DOMAIN,
+    KIND_VRF,
+)
 from .hub import TISHub
+from .vrf.entity import gateway_identifier
+from .vrf.hub import GatewayConfig, VrfHub
+from .vrf.modbus import transport_from_config
+from .vrf.model import Capabilities, UnitAddress
+from .vrf.transport import VrfError
 
 PLATFORMS = [Platform.BUTTON, Platform.CLIMATE, Platform.COVER, Platform.LIGHT, Platform.SWITCH]
+VRF_PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.SENSOR]
 
+# Lighting, curtain and scene platforms only ever see a TIS bus entry; climate, sensors and diagnostics
+# see either kind.
 type TISConfigEntry = ConfigEntry[TISHub]
+type TISAnyConfigEntry = ConfigEntry[TISHub | VrfHub]
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: TISConfigEntry) -> bool:
+def is_vrf(entry: ConfigEntry) -> bool:
+    return entry.data.get(CONF_KIND) == KIND_VRF
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: TISAnyConfigEntry) -> bool:
+    if is_vrf(entry):
+        return await _async_setup_vrf(hass, entry)
+    return await _async_setup_bus(hass, cast(TISConfigEntry, entry))
+
+
+async def _async_setup_bus(hass: HomeAssistant, entry: TISConfigEntry) -> bool:
     gateway = TISGateway(entry.data[CONF_HOST], entry.data[CONF_PORT])
     try:
         await gateway.connect()
@@ -44,5 +74,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: TISConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: TISConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+async def _async_setup_vrf(hass: HomeAssistant, entry: TISAnyConfigEntry) -> bool:
+    transport = transport_from_config(entry.data)
+    gateways = [
+        GatewayConfig(
+            gateway=g["slave"],
+            units=[UnitAddress.parse(u) for u in g[CONF_UNITS]],
+            capabilities=Capabilities.from_dict(g[CONF_CAPABILITIES]) if g.get(CONF_CAPABILITIES) else None,
+        )
+        for g in entry.data[CONF_GATEWAYS]
+    ]
+    hub = VrfHub(hass, entry, transport, gateways)
+    entry.async_on_unload(hub.async_stop)
+    try:
+        await hub.async_start()
+    except VrfError as err:
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="vrf_cannot_connect",
+            translation_placeholders={"line": transport.name},
+        ) from err
+    registry = dr.async_get(hass)
+    for gateway in gateways:
+        caps = hub.capabilities.get(gateway.gateway)
+        device = registry.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={gateway_identifier(entry.entry_id, gateway.gateway)},
+            name=f"TIS-VRF-AC gateway {gateway.gateway}",
+            manufacturer="TIS Control",
+            model=f"TIS-VRF-AC ({caps.brand_name})" if caps else "TIS-VRF-AC",
+        )
+        hub.gateway_devices[gateway.gateway] = device.id
+    entry.runtime_data = hub
+    await hass.config_entries.async_forward_entry_setups(entry, VRF_PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: TISAnyConfigEntry) -> bool:
+    return await hass.config_entries.async_unload_platforms(entry, VRF_PLATFORMS if is_vrf(entry) else PLATFORMS)

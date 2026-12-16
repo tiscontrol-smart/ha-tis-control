@@ -107,3 +107,14 @@ def fake_gateway() -> Generator[type[FakeGateway]]:
 
 
 __all__ = ["FakeGateway", "OpCode"]
+
+
+@pytest.fixture
+async def vrf_sim(socket_enabled: None):
+    """A simulated TIS-VRF-AC line on a local socket, in RTU framing (as a transparent converter)."""
+    from tests.vrf_simulator import VrfSimulator  # noqa: PLC0415
+
+    sim = VrfSimulator()
+    await sim.start()
+    yield sim
+    await sim.stop()

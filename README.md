@@ -3,12 +3,15 @@
 Control your **TIS Control** smart-building system from Home Assistant — locally, with no cloud.
 
 Lights, dimmers, relays, curtains, air-conditioning and scenes on the TIS bus show up as Home Assistant
-devices, and changes made anywhere (wall switches, panels, the TIS app) appear instantly.
+devices, and changes made anywhere (wall switches, panels, the TIS app) appear instantly. VRF systems
+connected through **TIS-VRF-AC** gateways show every indoor unit on its own.
 
 ## Requirements
 
 - A TIS installation with at least one **TIS IP gateway** (IP-COM-PORT, GTY, or an RCU with IP) on the
   same network as Home Assistant.
+- For VRF: one or more **TIS-VRF-AC** gateways on an RS485 line, reached through a USB-RS485 adapter on
+  the Home Assistant machine or an RS485-to-Ethernet converter.
 - Home Assistant 2026.3 or newer. Home Assistant needs to receive UDP broadcasts on port **6000** from the
   gateway — on Home Assistant OS and a Docker container with host networking this works out of the box.
 
@@ -29,7 +32,7 @@ folder and restart.
 
 ## Set up
 
-1. **Settings → Devices & services → Add integration → TIS Control.**
+1. **Settings → Devices & services → Add integration → TIS Control → A TIS bus gateway.**
 2. Enter the IP address of any TIS IP gateway. Home Assistant asks every module on the network to
    identify itself (read-only — nothing is switched).
 3. Choose:
@@ -43,6 +46,24 @@ module sits behind and sends commands there.
 
 To change the gateway address later: **TIS Control → ⋮ → Reconfigure**.
 
+### VRF indoor units (TIS-VRF-AC)
+
+1. On each TIS-VRF-AC's web page give it its own Modbus address (1, 2, 3 …; factory default 1) and
+   leave the line at 9600 baud, 8N1. Wire the gateways' RS485 ports A-to-A and B-to-B on one line.
+2. **Add integration → TIS Control → A line of TIS-VRF-AC gateways**, then choose the USB-RS485
+   adapter (for example `/dev/serial/by-id/…`) or the converter's IP address and port. A transparent
+   converter passes Modbus RTU as it is; a Modbus TCP converter translates it.
+3. Enter the gateways' addresses (for example `1-4`). Home Assistant reads each gateway's capabilities
+   and every indoor unit it reports, and shows what it found before adding them.
+
+Each indoor unit becomes a device with a climate entity (on/off, mode, setpoint, fan speed, up-down and
+left-right vanes, room temperature), a **Fault** sensor and a **Fault code** sensor. Only the modes,
+fan speeds and vanes the VRF system reports as supported are offered. Units are read every 10 seconds,
+so changes made on wall controllers appear within that time.
+
+VRF support is new and has been tested against a software simulator of the gateway's documented Modbus
+table; please report what you see on your system.
+
 ## Supported
 
 | TIS | Home Assistant |
@@ -52,12 +73,16 @@ To change the gateway address later: **TIS Control → ⋮ → Reconfigure**.
 | Curtain channels | Cover: open / close / stop |
 | AC / HVAC panels | Climate: power, mode, fan, setpoint |
 | Scenes | Button |
+| VRF indoor units (TIS-VRF-AC) | Climate per unit, fault and fault-code sensors |
 
 ## Known limitations
 
 - Curtain position is not reported by the modules; the cover shows the last command.
 - AC values appear once they have been changed or broadcast on the bus at least once.
 - Sensors, security, audio and dry contacts are not supported yet.
+- VRF: the auto, sleep and other special modes some brands have are shown but cannot be set (the
+  gateway's Modbus table has no value for them). Units added to the VRF later need the line to be
+  deleted and added again. The VRF line is only reached over Modbus for now, not through the TIS bus.
 
 ## Removing
 
@@ -72,12 +97,15 @@ where you installed it.
   back by itself. Large sites are read four modules at a time, so every module gets its answer in.
 - **"Could not send the command to the TIS bus"**: the integration's bus connection is closed. Reload it
   (TIS Control → ⋮ → Reload).
+- **VRF: "No answer from gateway …"**: check the address on its web page, A/B wiring, and that nothing
+  else on the RS485 line uses the same address.
 - **Download diagnostics** (TIS Control → ⋮) and attach the file when opening an issue.
 
 ## How it works
 
 The integration uses [tis-smartbus](https://github.com/tiscontrol-smart/tis-smartbus), an async Python
-library for the TIS SmartBus over UDP. Everything stays on your local network.
+library for the TIS SmartBus over UDP, and [pymodbus](https://github.com/pymodbus-dev/pymodbus) for the
+TIS-VRF-AC gateways. Everything stays on your local network.
 
 ## License
 

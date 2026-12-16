@@ -15,15 +15,22 @@ from homeassistant.components.climate import (
     ClimateEntityFeature,
     HVACMode,
 )
-from homeassistant.const import ATTR_TEMPERATURE, MAJOR_VERSION, MINOR_VERSION, UnitOfTemperature
+from homeassistant.const import (
+    ATTR_TEMPERATURE,
+    MAJOR_VERSION,
+    MINOR_VERSION,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import TISConfigEntry
+from . import TISAnyConfigEntry
 from .const import KIND_CLIMATE
 from .entity import TISEntity
+from .vrf.climate import VrfClimate
+from .vrf.hub import VrfHub
 
-# Commands are single UDP datagrams and state is pushed, so nothing needs throttling.
+# TIS commands are single UDP datagrams and state is pushed; VRF commands queue on their line's own lock.
 PARALLEL_UPDATES = 0
 
 MODE_TO_HA = {
@@ -40,9 +47,12 @@ NATIVE_UNITS = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11)
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: TISConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+    hass: HomeAssistant, entry: TISAnyConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     hub = entry.runtime_data
+    if isinstance(hub, VrfHub):
+        async_add_entities(VrfClimate(hub, entry.entry_id, key) for key in hub.units)
+        return
     async_add_entities(
         TISClimate(hub, entry.entry_id, spec) for spec in hub.devices if spec["type"] == KIND_CLIMATE
     )

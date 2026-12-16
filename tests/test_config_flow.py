@@ -7,12 +7,11 @@ from unittest.mock import patch
 
 from tis_smartbus import DiscoveredDevice, lookup
 
+from custom_components.tis_control.const import CONF_DEVICES, DOMAIN
 from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-
-from custom_components.tis_control.const import CONF_DEVICES, DOMAIN
 
 STUDIO_EXPORT = {
     "gatewayIp": "192.168.1.50",
@@ -27,9 +26,17 @@ STUDIO_EXPORT = {
 }
 
 
-async def _start(hass: HomeAssistant):
+async def _gateway_form(hass: HomeAssistant):
+    """The first menu (TIS bus gateway or VRF line), then the TIS gateway's form."""
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    assert result["type"] is FlowResultType.MENU
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "gateway"})
     assert result["type"] is FlowResultType.FORM
+    return result
+
+
+async def _start(hass: HomeAssistant):
+    result = await _gateway_form(hass)
     return await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_HOST: "192.168.1.50", CONF_PORT: 6000}
     )
@@ -89,7 +96,7 @@ async def test_second_gateway_of_a_configured_site(hass: HomeAssistant, fake_gat
     """Every gateway of a site reaches the same modules: one entry covers them all."""
     result = await _start(hass)
     await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "discovered"})
-    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    result = await _gateway_form(hass)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_HOST: "192.168.1.51", CONF_PORT: 6000}
     )

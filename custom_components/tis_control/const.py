@@ -39,3 +39,16 @@ KIND_COVER = "cover"
 KIND_CLIMATE = "climate"
 KIND_SCENE = "scene"
 KINDS = (KIND_LIGHT, KIND_SWITCH, KIND_COVER, KIND_CLIMATE, KIND_SCENE)
+
+# A config entry is either a TIS bus gateway (no CONF_KIND, as entries made before VRF support) or a line
+# of TIS-VRF-AC gateways reached over Modbus.
+CONF_KIND = "kind"
+KIND_VRF = "vrf"
+CONF_CONNECTION = "connection"
+CONF_SERIAL_PORT = "serial_port"
+CONF_BAUDRATE = "baudrate"
+CONF_GATEWAYS = "gateways"
+CONF_SLAVES = "slaves"
+CONF_SYSTEMS = "systems"
+CONF_UNITS = "units"
+CONF_CAPABILITIES = "capabilities"

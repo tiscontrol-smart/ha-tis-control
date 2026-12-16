@@ -2,6 +2,14 @@
   "config": {
     "step": {
       "user": {
+        "title": "Add TIS Control",
+        "description": "What do you want to add?",
+        "menu_options": {
+          "gateway": "A TIS bus gateway (lighting, curtains, AC panels, scenes)",
+          "vrf": "A line of TIS-VRF-AC gateways (each VRF indoor unit on its own)"
+        }
+      },
+      "gateway": {
         "title": "Connect to your TIS gateway",
         "description": "Enter the IP address of the TIS IP gateway (IP-COM-PORT / GTY) on this network. Home Assistant will look for TIS modules on the bus. This takes about 20 seconds.",
         "data": {
@@ -39,18 +47,69 @@
           "host": "The gateway's IP address, for example 192.168.1.50.",
           "port": "Leave at 6000 unless your installer changed it."
         }
+      },
+      "vrf": {
+        "title": "VRF gateways",
+        "description": "How is the RS485 line of the TIS-VRF-AC gateways connected to Home Assistant?",
+        "menu_options": {
+          "vrf_serial": "An RS485 adapter plugged into this machine (USB-RS485)",
+          "vrf_network": "An RS485-to-Ethernet converter on the network"
+        }
+      },
+      "vrf_serial": {
+        "title": "VRF gateways on an RS485 adapter",
+        "description": "Home Assistant reads every indoor unit the gateways report. This takes a few seconds per gateway. Gateways that did not answer last time: {silent}.",
+        "data": {
+          "serial_port": "Serial port",
+          "baudrate": "Baud rate",
+          "slaves": "Gateway addresses",
+          "systems": "Outdoor unit addresses"
+        },
+        "data_description": {
+          "serial_port": "For example /dev/ttyUSB0, or /dev/serial/by-id/... which survives a reboot.",
+          "baudrate": "9600 unless it was changed on the gateway's web page.",
+          "slaves": "The Modbus address of each TIS-VRF-AC on this line, set on its web page (factory default 1). Separate them with commas, for example 1, 2, 3, 4 or 1-4.",
+          "systems": "Outdoor unit (refrigerant system) addresses to search, the AA in the unit addresses AA-BB. 0-7 is enough for most sites; a wider range takes longer."
+        }
+      },
+      "vrf_network": {
+        "title": "VRF gateways on an RS485-to-Ethernet converter",
+        "description": "Home Assistant reads every indoor unit the gateways report. This takes a few seconds per gateway. Gateways that did not answer last time: {silent}.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "connection": "Converter mode",
+          "slaves": "Gateway addresses",
+          "systems": "Outdoor unit addresses"
+        },
+        "data_description": {
+          "host": "The converter's IP address.",
+          "port": "The converter's TCP port for this RS485 line.",
+          "connection": "Transparent converters pass the RS485 bytes as they are; Modbus TCP converters translate.",
+          "slaves": "The Modbus address of each TIS-VRF-AC on this line, set on its web page (factory default 1). Separate them with commas, for example 1, 2, 3, 4 or 1-4.",
+          "systems": "Outdoor unit (refrigerant system) addresses to search, the AA in the unit addresses AA-BB. 0-7 is enough for most sites; a wider range takes longer."
+        }
+      },
+      "vrf_confirm": {
+        "title": "VRF units found",
+        "description": "{count} indoor units answered:\n{summary}\n\nEach becomes a climate entity, a fault sensor and a fault code sensor."
       }
     },
     "error": {
       "cannot_connect": "Failed to connect",
       "no_devices": "No TIS modules answered. Check the gateway IP and that this device is on the same network as the gateway.",
       "invalid_studio_json": "That is not a TIS Studio device list. Paste the whole devices.json from Configuration → Home Assistant.",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "invalid_slaves": "Use numbers from 1 to 247, separated by commas, for example 1, 2, 3, 4.",
+      "invalid_systems": "Use numbers from 0 to 20, for example 0-7.",
+      "vrf_gateway_silent": "No answer from gateway {silent}. Check its address on its web page, the RS485 wiring (A/B) and the line settings, or remove it from the list.",
+      "vrf_no_units": "The gateways answered but report no indoor units in these outdoor unit addresses. Check the addresses, or that the gateway sees the VRF (its web page lists the units)."
     },
     "abort": {
       "already_configured": "This TIS site is already set up",
       "nothing_controllable": "Modules were found, but none with outputs Home Assistant can control yet. Import the device list from TIS Studio instead.",
-      "reconfigure_successful": "Re-configuration was successful"
+      "reconfigure_successful": "Re-configuration was successful",
+      "vrf_reconfigure": "A VRF line cannot be changed here. Delete it and add it again to search for its units afresh."
     }
   },
   "exceptions": {
@@ -62,6 +121,60 @@
     },
     "no_confirmation": {
       "message": "TIS module {module} did not confirm the command. Check its bus connection and try again."
+    },
+    "vrf_cannot_connect": {
+      "message": "Could not reach the VRF gateways on {line}"
+    },
+    "vrf_no_reply": {
+      "message": "VRF gateway {gateway} did not confirm the command for unit {unit}. Check the RS485 line and try again."
+    }
+  },
+  "selector": {
+    "vrf_framing": {
+      "options": {
+        "rtu_over_tcp": "Transparent (Modbus RTU over TCP)",
+        "tcp": "Modbus TCP"
+      }
+    }
+  },
+  "entity": {
+    "climate": {
+      "vrf_unit": {
+        "state_attributes": {
+          "swing_mode": {
+            "state": {
+              "on": "Swing",
+              "position_1": "Position 1",
+              "position_2": "Position 2",
+              "position_3": "Position 3",
+              "position_4": "Position 4",
+              "position_5": "Position 5",
+              "position_6": "Position 6"
+            }
+          },
+          "swing_horizontal_mode": {
+            "state": {
+              "on": "Swing",
+              "position_1": "Position 1",
+              "position_2": "Position 2",
+              "position_3": "Position 3",
+              "position_4": "Position 4",
+              "position_5": "Position 5",
+              "position_6": "Position 6"
+            }
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "vrf_fault": {
+        "name": "Fault"
+      }
+    },
+    "sensor": {
+      "vrf_fault_code": {
+        "name": "Fault code"
+      }
     }
   }
 }

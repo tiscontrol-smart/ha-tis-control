@@ -1,4 +1,4 @@
-"""Config flow: gateway address, then the devices (found on the bus, or a TIS Studio export)."""
+"""Config flow: a TIS bus gateway and its devices, or a line of TIS-VRF-AC gateways and their units."""
 
 from __future__ import annotations
 
@@ -6,15 +6,58 @@ import asyncio
 import logging
 from typing import Any
 
-from tis_smartbus import DEFAULT_PORT, Category, DiscoveredDevice, TISConnectionError, TISGateway
+from tis_smartbus import (
+    DEFAULT_PORT,
+    Category,
+    DiscoveredDevice,
+    TISConnectionError,
+    TISGateway,
+)
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_PORT
-from homeassistant.helpers.selector import TextSelector, TextSelectorConfig
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+)
 
-from .const import CONF_DEVICES, CONF_STUDIO_JSON, DISCOVERY_TIMEOUT, DOMAIN, MAX_PARALLEL_READS
-from .device_list import InvalidDeviceList, from_discovery, from_studio_json, has_outputs
+from .const import (
+    CONF_BAUDRATE,
+    CONF_CAPABILITIES,
+    CONF_CONNECTION,
+    CONF_DEVICES,
+    CONF_GATEWAYS,
+    CONF_KIND,
+    CONF_SERIAL_PORT,
+    CONF_SLAVES,
+    CONF_STUDIO_JSON,
+    CONF_SYSTEMS,
+    CONF_UNITS,
+    DISCOVERY_TIMEOUT,
+    DOMAIN,
+    KIND_VRF,
+    MAX_PARALLEL_READS,
+)
+from .device_list import (
+    InvalidDeviceList,
+    from_discovery,
+    from_studio_json,
+    has_outputs,
+)
+from .vrf.discovery import FoundGateway, async_discover, parse_numbers
+from .vrf.modbus import (
+    CONNECTION_RTU_OVER_TCP,
+    CONNECTION_SERIAL,
+    CONNECTION_TCP,
+    DEFAULT_BAUDRATE,
+    transport_from_config,
+)
+from .vrf.model import MAX_SYSTEM
+from .vrf.transport import VrfConnectionError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,6 +86,12 @@ async def _async_discover(gateway: TISGateway) -> list[DiscoveredDevice]:
     return sorted(found.values(), key=lambda m: m.address)
 
 
+# Modbus slave ids a gateway can have, and the refrigerant systems searched by default.
+SLAVE_RANGE = (1, 247)
+DEFAULT_SYSTEMS = "0-7"
+DEFAULT_MODBUS_PORT = 502
+
+
 def _controllable(module: DiscoveredDevice) -> bool:
     return has_outputs(module) or module.device_type.category is Category.HVAC
 
@@ -55,8 +104,15 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         self._port = DEFAULT_PORT
         self._found: list[DiscoveredDevice] = []
         self._channel_counts: dict[tuple[int, int], int] = {}
+        self._vrf: dict[str, Any] = {}
+        self._vrf_found: list[FoundGateway] = []
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose what to add: a TIS bus gateway, or a line of VRF gateways."""
+        return self.async_show_menu(step_id="user", menu_options=["gateway", "vrf"])
+
+    async def async_step_gateway(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The TIS IP gateway; the modules behind it are looked for on the bus."""
         errors: dict[str, str] = {}
         if user_input is not None:
             self._host = user_input[CONF_HOST].strip()
@@ -81,7 +137,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 return await self.async_step_source()
         return self.async_show_form(
-            step_id="user",
+            step_id="gateway",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_HOST, default=self._host): str,
@@ -125,6 +181,8 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Point an existing entry at a different gateway (new IP after a router change, etc.)."""
         entry = self._get_reconfigure_entry()
+        if entry.data.get(CONF_KIND) == KIND_VRF:
+            return self.async_abort(reason="vrf_reconfigure")
         errors: dict[str, str] = {}
         if user_input is not None:
             host, port = user_input[CONF_HOST].strip(), user_input[CONF_PORT]
@@ -180,7 +238,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         """Return True if an existing entry already has any of these modules."""
         found = {(d["subnet"], d["device"]) for d in devices}
         return any(
-            found & {(d["subnet"], d["device"]) for d in entry.data[CONF_DEVICES]}
+            found & {(d["subnet"], d["device"]) for d in entry.data.get(CONF_DEVICES, ())}
             for entry in self._async_current_entries(include_ignore=False)
         )
 
@@ -191,4 +249,159 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=f"TIS gateway {self._host}",
             data={CONF_HOST: self._host, CONF_PORT: self._port, CONF_DEVICES: devices},
+        )
+
+    # ---- VRF: TIS-VRF-AC gateways on one Modbus line ----
+
+    async def async_step_vrf(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """How the VRF gateways' RS485 line reaches Home Assistant."""
+        return self.async_show_menu(step_id="vrf", menu_options=["vrf_serial", "vrf_network"])
+
+    async def async_step_vrf_serial(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """An RS485 adapter plugged into this machine (USB-RS485)."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            line = {
+                CONF_CONNECTION: CONNECTION_SERIAL,
+                CONF_SERIAL_PORT: user_input[CONF_SERIAL_PORT].strip(),
+                CONF_BAUDRATE: user_input[CONF_BAUDRATE],
+            }
+            result = await self._async_vrf_search(line, user_input, f"vrf:{line[CONF_SERIAL_PORT]}", errors)
+            if result is not None:
+                return result
+        values = user_input or {}
+        return self.async_show_form(
+            step_id="vrf_serial",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SERIAL_PORT, default=values.get(CONF_SERIAL_PORT, "/dev/ttyUSB0")): str,
+                    vol.Required(CONF_BAUDRATE, default=values.get(CONF_BAUDRATE, DEFAULT_BAUDRATE)): int,
+                    **self._vrf_search_fields(values),
+                }
+            ),
+            errors=errors,
+            description_placeholders=self._vrf_placeholders(),
+        )
+
+    async def async_step_vrf_network(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """An RS485-to-Ethernet converter on the network."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            line = {
+                CONF_CONNECTION: user_input[CONF_CONNECTION],
+                CONF_HOST: user_input[CONF_HOST].strip(),
+                CONF_PORT: user_input[CONF_PORT],
+            }
+            unique_id = f"vrf:{line[CONF_HOST]}:{line[CONF_PORT]}"
+            result = await self._async_vrf_search(line, user_input, unique_id, errors)
+            if result is not None:
+                return result
+        values = user_input or {}
+        return self.async_show_form(
+            step_id="vrf_network",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_HOST, default=values.get(CONF_HOST, "")): str,
+                    vol.Required(CONF_PORT, default=values.get(CONF_PORT, DEFAULT_MODBUS_PORT)): int,
+                    vol.Required(
+                        CONF_CONNECTION, default=values.get(CONF_CONNECTION, CONNECTION_RTU_OVER_TCP)
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[CONNECTION_RTU_OVER_TCP, CONNECTION_TCP],
+                            mode=SelectSelectorMode.LIST,
+                            translation_key="vrf_framing",
+                        )
+                    ),
+                    **self._vrf_search_fields(values),
+                }
+            ),
+            errors=errors,
+            description_placeholders=self._vrf_placeholders(),
+        )
+
+    @staticmethod
+    def _vrf_search_fields(values: dict[str, Any]) -> dict[Any, Any]:
+        return {
+            vol.Required(CONF_SLAVES, default=values.get(CONF_SLAVES, "1")): str,
+            vol.Required(CONF_SYSTEMS, default=values.get(CONF_SYSTEMS, DEFAULT_SYSTEMS)): str,
+        }
+
+    def _vrf_placeholders(self) -> dict[str, str]:
+        return {"silent": ", ".join(str(g) for g in self._vrf.get("silent", ())) or "-"}
+
+    async def _async_vrf_search(
+        self, line: dict[str, Any], user_input: dict[str, Any], unique_id: str, errors: dict[str, str]
+    ) -> ConfigFlowResult | None:
+        """Check the form, open the line and look for the gateways and their units."""
+        try:
+            slaves = parse_numbers(user_input[CONF_SLAVES], *SLAVE_RANGE)
+        except ValueError:
+            errors[CONF_SLAVES] = "invalid_slaves"
+        try:
+            systems = parse_numbers(user_input[CONF_SYSTEMS], 0, MAX_SYSTEM)
+        except ValueError:
+            errors[CONF_SYSTEMS] = "invalid_systems"
+        if errors:
+            return None
+        await self.async_set_unique_id(unique_id, raise_on_progress=False)
+        self._abort_if_unique_id_configured()
+        try:
+            transport = transport_from_config(line)
+        except ValueError:
+            errors["base"] = "cannot_connect"
+            return None
+        try:
+            await transport.connect()
+            found, silent = await async_discover(transport, slaves, systems)
+        except VrfConnectionError:
+            errors["base"] = "cannot_connect"
+            return None
+        except Exception:
+            _LOGGER.exception("Unexpected error talking to the VRF gateways")
+            errors["base"] = "unknown"
+            return None
+        finally:
+            await transport.close()
+        self._vrf = {**line, "silent": silent}
+        if silent:
+            errors["base"] = "vrf_gateway_silent"
+            return None
+        if not any(g.units for g in found):
+            errors["base"] = "vrf_no_units"
+            return None
+        self._vrf_found = found
+        return await self.async_step_vrf_confirm()
+
+    async def async_step_vrf_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show what was found; create the entry on confirm."""
+        if user_input is not None:
+            line = {k: v for k, v in self._vrf.items() if k != "silent"}
+            where = line.get(CONF_SERIAL_PORT) or f"{line[CONF_HOST]}:{line[CONF_PORT]}"
+            return self.async_create_entry(
+                title=f"TIS VRF {where}",
+                data={
+                    CONF_KIND: KIND_VRF,
+                    **line,
+                    CONF_GATEWAYS: [
+                        {
+                            "slave": g.gateway,
+                            CONF_CAPABILITIES: g.capabilities.as_dict(),
+                            CONF_UNITS: [str(u) for u in g.units],
+                        }
+                        for g in self._vrf_found
+                    ],
+                },
+            )
+        summary = "\n".join(
+            f"- Gateway {g.gateway} ({g.capabilities.brand_name}): {len(g.units)} indoor units"
+            + (f", {g.units[0]} to {g.units[-1]}" if g.units else "")
+            for g in self._vrf_found
+        )
+        return self.async_show_form(
+            step_id="vrf_confirm",
+            data_schema=vol.Schema({}),
+            description_placeholders={
+                "count": str(sum(len(g.units) for g in self._vrf_found)),
+                "summary": summary,
+            },
         )

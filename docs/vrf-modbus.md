@@ -1,0 +1,99 @@
+# VRF through TIS-VRF-AC gateways (Modbus RTU)
+
+Notes for whoever tests and releases this. Source: *TIS VRF-AC modbus Protocol* (14 pages, 2023).
+
+## What was built
+
+- **One climate entity per indoor unit** (address AA-BB behind one gateway): on/off, mode, setpoint, fan
+  speed, up-down vane, left-right vane, room temperature. Only what the gateway's capability words say
+  the VRF system supports is offered (modes, fan speeds, vanes, setpoint limits).
+- **Fault** (problem sensor: the fault bit, or a fault code other than 0) and **Fault code** (diagnostic)
+  per unit.
+- **Setup**: *Add integration → TIS Control → A line of TIS-VRF-AC gateways* → USB-RS485 port, or an
+  RS485-to-Ethernet converter (transparent "RTU over TCP", or Modbus TCP) → gateway addresses (Modbus
+  slave ids) → outdoor unit addresses to search. It reads each gateway's capabilities, finds the units,
+  shows the count per gateway, then adds them. A gateway that does not answer is named in the error.
+- **Polling**: every 10 s, one gateway after the other, consecutive units in one read (up to 20 units =
+  120 registers per read). A full gateway (32 units) is 2 reads. Four full gateways (128 units) are
+  8 reads, about 1.7 s of line time at 9600 baud, so the line is busy about 17 % of the time and
+  commands get through in between (one request on the line at a time).
+- **Lost replies**: a read without answer is asked again once; a unit is marked unavailable only after
+  two cycles in a row without an answer. A command without a confirmation is sent again once, then the
+  user sees an error.
+- **After a command** the card shows the new value at once and keeps it for up to 20 s until the unit
+  reports it, so a poll that still sees the old value (the gateway is still passing the command to the
+  VRF) does not flip the card back.
+- **Transport layer** (`vrf/transport.py`): the hub and entities only call `read_capabilities`,
+  `read_units` and `write`. Modbus is one implementation (`vrf/modbus.py`). A TIS-bus version
+  (opcodes 0x201E/0x201F, 0xE3DB) can be added as a second class with the same four calls; nothing
+  else changes. The register meanings live in `vrf/model.py`, separate from both.
+- **Simulator** (`tests/vrf_simulator.py`): a pymodbus server that answers like the document's table,
+  up to 4 gateways with 32 units per system. It can lose requests, refuse unknown addresses, hold
+  commands without applying them, and counts requests and line bytes. It can also run on its own:
+  `python tests/vrf_simulator.py --port 5020 --units 1:0-0..0-31` (needs the test environment).
+
+## Proven only against the simulator
+
+All of it. 28 new tests (58 in total, all passing), including:
+
+- The bytes we send are **byte-for-byte the document's example frames**, CRC included
+  (`01 06 0F A0 00 01 4B 3C` power on, setpoint 19, mode heat, fan low, and the read
+  `01 03 00 C0 00 06 C5 F4`).
+- The document's status and capability examples decode as the document says.
+- Read, write, capability filtering, faults, one lost reply, two lost replies, a gateway that goes
+  silent and comes back, a line that is down at start-up, a full line of 4 × 32 units in 8 reads.
+
+The simulator follows our reading of the document, so it cannot catch a misreading of the document.
+
+## What needs a real TIS-VRF-AC on the bench
+
+The gateway has a built-in AC simulator mode on its web page (factory IP 192.168.1.251), so no VRF is
+needed for most of this. Connect it through a USB-RS485 adapter (or a converter) and:
+
+1. **What an empty address reads.** We assume an address with no unit reads six zeros, and count a
+   unit as present when its setpoint or room temperature is not zero. Check with the simulator mode on
+   and with a few addresses unused. If empty addresses read something else, `UnitStatus.present`
+   must change.
+2. **Capability words 8000-8004**: check the bit order. The document's table puts heat at bit 1 and dry
+   (dehumidification) at bit 4 of word 8001, which is a different order from the mode values (cool 1,
+   dry 2, fan 4, heat 8). Its example (0x0017 = dry, fan, heat, cool) agrees with the table, so that is
+   what is coded. Fan speeds: bit 0 high, 1 medium, 2 low, 5 auto (example 0x27).
+3. **Capabilities are per gateway**: there is one set at 8000-8004 with no unit address in it, so a
+   gateway with mixed indoor unit types gives all of them the same options. Check whether the gateway
+   reports the system it is connected to.
+4. **Vane word**: the document gives 0x00 swing, 0x01-0x06 left-right positions, 0x10-0x60 front-rear
+   positions and 0x42 = front-rear 4 + left-right 2. We read the high nibble as up-down (0 = swing,
+   1-6 = position) and the low nibble as left-right. Check what a unit does with each value, and
+   whether writing 0x00 to a unit without vanes is harmless (fan changes write the vane byte back as
+   it was read).
+5. **How long a command takes to show in the status words** (the 20 s hold above), and whether power
+   on + mode in two writes is accepted in that order (mode first, power last).
+6. **Reply delay of the gateway**: we wait 1 s for a reply. Measure a 120-register read; if it is slow,
+   the cycle time grows.
+7. **Status mode values other than 1, 2, 4, 8**: the document also lists 0x03 fresh air, 0x05 automatic,
+   0x06 sleep. They show as an unknown mode with the raw value in the `mode_code` attribute; there is no
+   control value for them.
+8. **Fault code meaning** depends on the brand (the document only gives 0x01 = drain pump fault).
+9. **Four gateways on one line**: different slave ids, termination, and nothing else on the line using
+   the same ids.
+10. A real install of the branch in Home Assistant: pymodbus is now a requirement (`pymodbus>=3.10,<4`;
+    Home Assistant pins its own version, tested here with 3.13.1). pyserial comes with Home Assistant.
+
+## Where the document is unclear or wrong
+
+- Status table, word 5 is labelled "Setting temperature", but its text and its example say **fault
+  code**. Coded as fault code.
+- Page 2 table: unit 0-1 lists registers "5,7,8,9,10,11"; it is 6-11 by the formula.
+- Page 9 example `01 03 00 00 00 0C C5 F4`: the CRC is wrong (it is `45 CF`; `C5 F4` belongs to the
+  read at 00 C0 on page 8). The reply's CRC `DC DA` does not match its bytes either.
+- Word 8001 also lists "warm up", "automatic", "sleep", "sterilisation", "fast dry", and word 8002
+  "medium-high" and "medium-low", none with a control value. They are not offered.
+- Nothing on what a write to an address with no unit, or a value the unit does not support, does.
+- No lock, schedule or wall-controller-disable registers.
+
+## Not done
+
+- Units added to the VRF later: delete the VRF line and add it again (no re-scan button yet).
+- Changing the serial port or converter address: same (reconfigure is refused for a VRF line).
+- pymodbus logs an ERROR line for every lost reply; on a noisy line that is many lines.
+- The TIS-bus transport.
