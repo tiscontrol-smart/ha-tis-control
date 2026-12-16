@@ -1,7 +1,8 @@
 """Modbus RTU transport for TIS-VRF-AC gateways (serial RS485, or through an RS485-to-Ethernet converter).
 
 The gateways share one RS485 line, each with its own slave id (factory default 1, set on the gateway's
-web page). The line runs at 9600 baud 8N1, so every byte costs about 1 ms: reads are grouped into as few
+web page). The line runs at 9600 baud (8E1 as shipped, 8N1 in the protocol document), so every byte
+costs about 1 ms: reads are grouped into as few
 requests as possible, one request at a time.
 """
 
@@ -17,7 +18,7 @@ from pymodbus import FramerType
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
 from pymodbus.exceptions import ConnectionException, ModbusException
 
-from ..const import CONF_BAUDRATE, CONF_CONNECTION, CONF_SERIAL_PORT
+from ..const import CONF_BAUDRATE, CONF_CONNECTION, CONF_PARITY, CONF_SERIAL_PORT
 from .model import (
     CAPABILITY_BASE,
     CAPABILITY_WORDS,
@@ -37,6 +38,12 @@ CONNECTION_TCP = "tcp"
 CONNECTIONS = (CONNECTION_SERIAL, CONNECTION_RTU_OVER_TCP, CONNECTION_TCP)
 
 DEFAULT_BAUDRATE = 9600
+# The protocol document says 8N1, but a TIS-VRF-AC on the bench (firmware 139.71.00.00.007) ships its
+# Modbus port (A,B "Intelligence") set to 9600 8E1. Even parity is the default; the setting is on the
+# gateway's web page, and must match here.
+# Stored in the config entry by name, handed to pymodbus as its letter.
+PARITIES = {"even": "E", "none": "N", "odd": "O"}
+DEFAULT_PARITY = "even"
 
 # Modbus allows 125 registers in one read; 20 units are 120 of them.
 MAX_UNITS_PER_READ = 125 // STATUS_WORDS
@@ -109,19 +116,22 @@ class ModbusVrfTransport(VrfTransport):
         host: str | None = None,
         port: int | None = None,
         baudrate: int = DEFAULT_BAUDRATE,
+        parity: str = DEFAULT_PARITY,  # even, none or odd
         timeout: float | None = None,
     ) -> None:
         timeout = timeout or REPLY_TIMEOUT
         if connection == CONNECTION_SERIAL:
             if not device:
                 raise ValueError("a serial line needs a device")
-            self._name = f"{device} @ {baudrate}"
+            if parity not in PARITIES:
+                raise ValueError(f"unknown parity {parity}")
+            self._name = f"{device} @ {baudrate} 8{PARITIES[parity]}1"
             self._client: AsyncModbusSerialClient | AsyncModbusTcpClient = AsyncModbusSerialClient(
                 device,
                 framer=FramerType.RTU,
                 baudrate=baudrate,
                 bytesize=8,
-                parity="N",
+                parity=PARITIES[parity],
                 stopbits=1,
                 timeout=timeout,
                 retries=0,
@@ -247,4 +257,5 @@ def transport_from_config(data: Mapping[str, Any]) -> ModbusVrfTransport:
         host=data.get("host"),
         port=data.get("port"),
         baudrate=data.get(CONF_BAUDRATE) or DEFAULT_BAUDRATE,
+        parity=data.get(CONF_PARITY) or DEFAULT_PARITY,
     )

@@ -62,12 +62,14 @@
         "data": {
           "serial_port": "Serial port",
           "baudrate": "Baud rate",
+          "parity": "Parity",
           "slaves": "Gateway addresses",
           "systems": "Outdoor unit addresses"
         },
         "data_description": {
           "serial_port": "For example /dev/ttyUSB0, or /dev/serial/by-id/... which survives a reboot.",
-          "baudrate": "9600 unless it was changed on the gateway's web page.",
+          "baudrate": "9600 unless it was changed on the gateway's web page (Serial settings, port A,B).",
+          "parity": "Must match the gateway's Modbus port (A,B) on its web page. TIS-VRF-AC gateways come set to even parity.",
           "slaves": "The Modbus address of each TIS-VRF-AC on this line, set on its web page (factory default 1). Separate them with commas, for example 1, 2, 3, 4 or 1-4.",
           "systems": "Outdoor unit (refrigerant system) addresses to search, the AA in the unit addresses AA-BB. 0-7 is enough for most sites; a wider range takes longer."
         }
@@ -85,7 +87,7 @@
         "data_description": {
           "host": "The converter's IP address.",
           "port": "The converter's TCP port for this RS485 line.",
-          "connection": "Transparent converters pass the RS485 bytes as they are; Modbus TCP converters translate.",
+          "connection": "Transparent converters pass the RS485 bytes as they are; Modbus TCP converters translate. Set the converter's serial side to the gateway's settings (factory: 9600 baud, 8 data bits, even parity, 1 stop bit).",
           "slaves": "The Modbus address of each TIS-VRF-AC on this line, set on its web page (factory default 1). Separate them with commas, for example 1, 2, 3, 4 or 1-4.",
           "systems": "Outdoor unit (refrigerant system) addresses to search, the AA in the unit addresses AA-BB. 0-7 is enough for most sites; a wider range takes longer."
         }
@@ -134,6 +136,13 @@
       "options": {
         "rtu_over_tcp": "Transparent (Modbus RTU over TCP)",
         "tcp": "Modbus TCP"
+      }
+    },
+    "vrf_parity": {
+      "options": {
+        "even": "Even (TIS-VRF-AC factory setting)",
+        "none": "None",
+        "odd": "Odd"
       }
     }
   },

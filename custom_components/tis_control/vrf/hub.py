@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 # Wall controllers change units too, so their state is read back regularly. A full line (4 gateways of
-# 32 units) is 8 reads and about 1.7 s of line time at 9600 baud: 17 % of the line.
+# 32 units) is 8 reads and about 1.9 s of line time at 9600 baud 8E1: 19 % of the line.
 POLL_INTERVAL = timedelta(seconds=10)
 # A unit that answered before only counts as gone after this many cycles in a row without an answer.
 MISSES_BEFORE_UNAVAILABLE = 2

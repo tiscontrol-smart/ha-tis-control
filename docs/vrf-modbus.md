@@ -9,13 +9,14 @@ Notes for whoever tests and releases this. Source: *TIS VRF-AC modbus Protocol* 
   the VRF system supports is offered (modes, fan speeds, vanes, setpoint limits).
 - **Fault** (problem sensor: the fault bit, or a fault code other than 0) and **Fault code** (diagnostic)
   per unit.
-- **Setup**: *Add integration → TIS Control → A line of TIS-VRF-AC gateways* → USB-RS485 port, or an
-  RS485-to-Ethernet converter (transparent "RTU over TCP", or Modbus TCP) → gateway addresses (Modbus
+- **Setup**: *Add integration → TIS Control → A line of TIS-VRF-AC gateways* → USB-RS485 port (baud
+  rate, parity: even by default), or an RS485-to-Ethernet converter (transparent "RTU over TCP", or Modbus TCP) → gateway addresses (Modbus
   slave ids) → outdoor unit addresses to search. It reads each gateway's capabilities, finds the units,
   shows the count per gateway, then adds them. A gateway that does not answer is named in the error.
 - **Polling**: every 10 s, one gateway after the other, consecutive units in one read (up to 20 units =
   120 registers per read). A full gateway (32 units) is 2 reads. Four full gateways (128 units) are
-  8 reads, about 1.7 s of line time at 9600 baud, so the line is busy about 17 % of the time and
+  8 reads, about 1.9 s of line time at 9600 baud 8E1 (11 bits a byte), so the line is busy about 19 %
+  of the time and
   commands get through in between (one request on the line at a time).
 - **Lost replies**: a read without answer is asked again once; a unit is marked unavailable only after
   two cycles in a row without an answer. A command without a confirmation is sent again once, then the
@@ -32,9 +33,32 @@ Notes for whoever tests and releases this. Source: *TIS VRF-AC modbus Protocol* 
   commands without applying them, and counts requests and line bytes. It can also run on its own:
   `python tests/vrf_simulator.py --port 5020 --units 1:0-0..0-31` (needs the test environment).
 
+## Facts from a real TIS-VRF-AC on the bench (2026-12-16)
+
+Firmware 139.71.00.00.007, LAN 192.168.1.251, web user admin. The web page's API answers
+`GET /cgi-bin/api.html?f=N` in HTTP/0.9 (curl needs `--http0.9`). No Modbus frame has been exchanged
+with it yet: no USB-RS485 adapter was connected.
+
+- **Line settings differ from the document.** Serial settings (f=9) list three RS485 ports. Port 0,
+  "A,B (Intelligence)", is the Modbus port: address 1, 9600 baud, 8 data bits, **even parity**, 1 stop
+  bit (8E1; the document says 8N1). Port 1 "A1,B1 (Fresh air)" is 4800 8E1, port 2 "A2,B2 (Floor
+  heating)" 9600 with parity 1 (odd). Parity codes on the page: 0 none, 1 odd, 2 even. The setup form
+  has a parity choice, even by default.
+- **The outdoor address AA starts at 1 here.** With its built-in simulator on (f=24: brand 255, 8 units,
+  maximum 32) the gateway lists its units (f=17) as outdoor 1, indoor 0-7, i.e. 1-0 to 1-7, so their
+  status starts at register (1×32+0)×6 = 192. Discovery searches outdoor addresses 0-7 by default and
+  assumes nothing about 0-0; a test covers units 1-0 to 1-7.
+- **No Modbus on the LAN port.** TCP 502 is refused; TCP 9999 accepts a connection but answers neither
+  Modbus TCP nor RTU-over-TCP (it is the gateway's own TCP protocol). Modbus goes through the A,B port
+  with a USB-RS485 adapter or an RS485-to-Ethernet converter.
+- **Per-unit locks and limits exist on the web API, not in the Modbus document.** f=17 shows per unit
+  OnoffLock, tempLock, modeLock, highestVal, lowestVal (setpoint limits), MainRmc, FlowDirection1/2,
+  grp and nm (name); f=18 controls a unit, f=21 sets locks and limits, f=33 sets MainRmc. Not used:
+  a possible later source for remote-controller locks, per-unit setpoint limits and unit names.
+
 ## Proven only against the simulator
 
-All of it. 28 new tests (58 in total, all passing), including:
+All of it. 30 new tests (60 in total, all passing), including:
 
 - The bytes we send are **byte-for-byte the document's example frames**, CRC included
   (`01 06 0F A0 00 01 4B 3C` power on, setpoint 19, mode heat, fan low, and the read
@@ -50,6 +74,8 @@ The simulator follows our reading of the document, so it cannot catch a misreadi
 The gateway has a built-in AC simulator mode on its web page (factory IP 192.168.1.251), so no VRF is
 needed for most of this. Connect it through a USB-RS485 adapter (or a converter) and:
 
+0. **First Modbus read at 9600 8E1** through a USB-RS485 adapter on A,B, with the gateway's simulator
+   on: the 8 units 1-0 to 1-7 should be found with outdoor addresses `0-7` (or `1`).
 1. **What an empty address reads.** We assume an address with no unit reads six zeros, and count a
    unit as present when its setpoint or room temperature is not zero. Check with the simulator mode on
    and with a few addresses unused. If empty addresses read something else, `UnitStatus.present`
@@ -74,8 +100,8 @@ needed for most of this. Connect it through a USB-RS485 adapter (or a converter)
    0x06 sleep. They show as an unknown mode with the raw value in the `mode_code` attribute; there is no
    control value for them.
 8. **Fault code meaning** depends on the brand (the document only gives 0x01 = drain pump fault).
-9. **Four gateways on one line**: different slave ids, termination, and nothing else on the line using
-   the same ids.
+9. **Four gateways on one line**: different slave ids, the same baud rate and parity on all of them,
+   termination, and nothing else on the line using the same ids.
 10. A real install of the branch in Home Assistant: pymodbus is now a requirement (`pymodbus>=3.10,<4`;
     Home Assistant pins its own version, tested here with 3.13.1). pyserial comes with Home Assistant.
 

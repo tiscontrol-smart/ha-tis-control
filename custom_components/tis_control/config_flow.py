@@ -32,6 +32,7 @@ from .const import (
     CONF_DEVICES,
     CONF_GATEWAYS,
     CONF_KIND,
+    CONF_PARITY,
     CONF_SERIAL_PORT,
     CONF_SLAVES,
     CONF_STUDIO_JSON,
@@ -54,6 +55,8 @@ from .vrf.modbus import (
     CONNECTION_SERIAL,
     CONNECTION_TCP,
     DEFAULT_BAUDRATE,
+    DEFAULT_PARITY,
+    PARITIES,
     transport_from_config,
 )
 from .vrf.model import MAX_SYSTEM
@@ -265,6 +268,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_CONNECTION: CONNECTION_SERIAL,
                 CONF_SERIAL_PORT: user_input[CONF_SERIAL_PORT].strip(),
                 CONF_BAUDRATE: user_input[CONF_BAUDRATE],
+                CONF_PARITY: user_input[CONF_PARITY],
             }
             result = await self._async_vrf_search(line, user_input, f"vrf:{line[CONF_SERIAL_PORT]}", errors)
             if result is not None:
@@ -276,6 +280,11 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
                 {
                     vol.Required(CONF_SERIAL_PORT, default=values.get(CONF_SERIAL_PORT, "/dev/ttyUSB0")): str,
                     vol.Required(CONF_BAUDRATE, default=values.get(CONF_BAUDRATE, DEFAULT_BAUDRATE)): int,
+                    vol.Required(CONF_PARITY, default=values.get(CONF_PARITY, DEFAULT_PARITY)): SelectSelector(
+                        SelectSelectorConfig(
+                            options=list(PARITIES), mode=SelectSelectorMode.DROPDOWN, translation_key="vrf_parity"
+                        )
+                    ),
                     **self._vrf_search_fields(values),
                 }
             ),

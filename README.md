@@ -48,12 +48,17 @@ To change the gateway address later: **TIS Control → ⋮ → Reconfigure**.
 
 ### VRF indoor units (TIS-VRF-AC)
 
-1. On each TIS-VRF-AC's web page give it its own Modbus address (1, 2, 3 …; factory default 1) and
-   leave the line at 9600 baud, 8N1. Wire the gateways' RS485 ports A-to-A and B-to-B on one line.
+1. On each TIS-VRF-AC's web page (*Serial settings*, port **A,B**) give it its own Modbus address
+   (1, 2, 3 …; factory default 1). Gateways ship at **9600 baud, 8 data bits, even parity, 1 stop bit**
+   (8E1); keep the same settings on every gateway of the line. Wire the A,B ports A-to-A and B-to-B on
+   one line. The gateway's own network port does not speak Modbus: use a USB-RS485 adapter or an
+   RS485-to-Ethernet converter.
 2. **Add integration → TIS Control → A line of TIS-VRF-AC gateways**, then choose the USB-RS485
    adapter (for example `/dev/serial/by-id/…`) or the converter's IP address and port. A transparent
-   converter passes Modbus RTU as it is; a Modbus TCP converter translates it.
-3. Enter the gateways' addresses (for example `1-4`). Home Assistant reads each gateway's capabilities
+   converter passes Modbus RTU as it is; a Modbus TCP converter translates it. Choose the parity the
+   gateways use (even unless changed); a converter's serial side is set on the converter.
+3. Enter the gateways' addresses (for example `1-4`) and the outdoor unit addresses to search (the AA
+   of the unit addresses AA-BB shown on the gateway's web page; `0-7` covers most systems). Home Assistant reads each gateway's capabilities
    and every indoor unit it reports, and shows what it found before adding them.
 
 Each indoor unit becomes a device with a climate entity (on/off, mode, setpoint, fan speed, up-down and

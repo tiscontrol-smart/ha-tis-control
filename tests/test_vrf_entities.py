@@ -344,6 +344,6 @@ async def test_flow_serial_port_missing(hass: HomeAssistant, socket_enabled: Non
     assert result["step_id"] == "vrf_serial"
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"serial_port": "/dev/does-not-exist", "baudrate": 9600, "slaves": "1", "systems": "0"},
+        {"serial_port": "/dev/does-not-exist", "baudrate": 9600, "parity": "even", "slaves": "1", "systems": "0"},
     )
     assert result["errors"] == {"base": "cannot_connect"}

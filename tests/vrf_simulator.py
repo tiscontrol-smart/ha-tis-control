@@ -219,9 +219,9 @@ class VrfSimulator:
                 total += 9 + 2 * request.count + 8
         return total
 
-    def line_seconds(self, baudrate: int = 9600) -> float:
-        """Time those bytes take at this baud rate (10 bits a byte, 8N1), without the silent gaps."""
-        return self.line_bytes() * 10 / baudrate
+    def line_seconds(self, baudrate: int = 9600, bits_per_byte: int = 11) -> float:
+        """Time those bytes take at this baud rate (11 bits a byte in 8E1), without the silent gaps."""
+        return self.line_bytes() * bits_per_byte / baudrate
 
     async def start(self) -> int:
         self._server = ModbusTcpServer(

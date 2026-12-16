@@ -251,7 +251,7 @@ async def test_discovery_finds_the_units_present(vrf_sim: VrfSimulator) -> None:
 
 
 async def test_a_full_line_fits_the_poll_interval(vrf_sim: VrfSimulator) -> None:
-    """Four gateways with a full system of 32 units each: one cycle is 8 reads, under 2 s at 9600 baud."""
+    """Four gateways with a full system of 32 units each: one cycle is 8 reads, under 2 s at 9600 8E1."""
     for gateway in range(1, 5):
         vrf_sim.add_gateway(gateway, units(f"{gateway - 1}-0..{gateway - 1}-31"))
     transport = await _transport(vrf_sim)
@@ -265,7 +265,7 @@ async def test_a_full_line_fits_the_poll_interval(vrf_sim: VrfSimulator) -> None
     assert all(r.function == 3 and r.count <= 125 for r in vrf_sim.requests)
     blocks = [ReadBlock(r.address // 6, r.count // 6) for r in vrf_sim.requests]
     assert rtu_frame_bytes(blocks) == vrf_sim.line_bytes()
-    # 128 units x 12 bytes + 8 x 13 bytes of framing = 1640 bytes = 1.7 s of a 10 s poll interval.
+    # 128 units x 12 bytes + 8 x 13 bytes of framing = 1640 bytes = 1.9 s at 9600 8E1, of a 10 s cycle.
     assert vrf_sim.line_seconds(9600) < 2.0
 
 
@@ -283,3 +283,31 @@ async def test_reconnects_after_the_line_drops(vrf_sim: VrfSimulator) -> None:
 def test_special_flags() -> None:
     caps = Capabilities.decode([1, 1, 1, 0x1E10, SpecialFeatures.SWING_LEFT_RIGHT])
     assert caps.swing_left_right and not caps.swing_up_down
+
+
+async def test_serial_line_settings() -> None:
+    """A bench TIS-VRF-AC ships its Modbus port at 9600 8E1 (the document says 8N1): even is the default."""
+    line = modbus.transport_from_config({"connection": "serial", "serial_port": "/dev/ttyUSB0"})
+    params = line._client.comm_params  # noqa: SLF001
+    assert (params.baudrate, params.bytesize, params.parity, params.stopbits) == (9600, 8, "E", 1)
+    assert line.name == "/dev/ttyUSB0 @ 9600 8E1"
+    line = modbus.transport_from_config(
+        {"connection": "serial", "serial_port": "/dev/ttyUSB1", "baudrate": 19200, "parity": "none"}
+    )
+    params = line._client.comm_params  # noqa: SLF001
+    assert (params.baudrate, params.parity) == (19200, "N")
+    with pytest.raises(ValueError):
+        modbus.transport_from_config({"connection": "serial", "serial_port": "/dev/ttyUSB0", "parity": "E"})
+
+
+async def test_units_starting_at_outdoor_address_1(vrf_sim: VrfSimulator) -> None:
+    """The bench gateway's simulator mode lists its 8 units as 1-0..1-7: nothing may assume 0-0 comes first."""
+    vrf_sim.add_gateway(1, units("1-0..1-7"))
+    transport = await _transport(vrf_sim)
+    try:
+        found, silent = await async_discover(transport, [1], parse_numbers("0-7", 0, 20))
+    finally:
+        await transport.close()
+    assert silent == [] and found[0].units == units("1-0..1-7")
+    assert UnitAddress(1, 0).status_register == 192
+    assert plan_reads(found[0].units) == [ReadBlock(32, 8)]
