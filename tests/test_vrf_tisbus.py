@@ -179,7 +179,7 @@ async def test_transport_lists_reads_and_writes(hass: HomeAssistant, vrf_bus: ty
 async def test_bus_connection_is_shared(hass: HomeAssistant, vrf_bus: type[FakeVrfBus]) -> None:
     """A TIS bus entry and a VRF entry on the same port use one socket; the last one closes it."""
     first = await bus.async_acquire(hass, "192.168.1.200", 6000, FakeVrfBus)
-    second = await bus.async_acquire(hass, "192.168.0.200", 6000, FakeVrfBus)
+    second = await bus.async_acquire(hass, "192.168.1.201", 6000, FakeVrfBus)
     assert first is second and len(vrf_bus.instances) == 1
     await bus.async_release(hass, first)
     assert first.closes == 0

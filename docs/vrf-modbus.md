@@ -25,9 +25,8 @@ Notes for whoever tests and releases this. Source: *TIS VRF-AC modbus Protocol* 
   reports it, so a poll that still sees the old value (the gateway is still passing the command to the
   VRF) does not flip the card back.
 - **Transport layer** (`vrf/transport.py`): the hub and entities only call `read_capabilities`,
-  `read_units` and `write`. Modbus is one implementation (`vrf/modbus.py`). A TIS-bus version
-  (opcodes 0x201E/0x201F, 0xE3DB) can be added as a second class with the same four calls; nothing
-  else changes. The register meanings live in `vrf/model.py`, separate from both.
+  `read_units` and `write`. Modbus is one implementation (`vrf/modbus.py`), the TIS bus the other
+  (`vrf/tisbus.py`, see below). The register meanings live in `vrf/model.py`, separate from both.
 - **Simulator** (`tests/vrf_simulator.py`): a pymodbus server that answers like the document's table,
   up to 4 gateways with 32 units per system. It can lose requests, refuse unknown addresses, hold
   commands without applying them, and counts requests and line bytes. It can also run on its own:
@@ -123,3 +122,32 @@ needed for most of this. Connect it through a USB-RS485 adapter (or a converter)
 - Changing the serial port or converter address: same (reconfigure is refused for a VRF line).
 - pymodbus logs an ERROR line for every lost reply; on a noisy line that is many lines.
 - The TIS-bus transport.
+
+## The TIS bus route (`vrf/tisbus.py`)
+
+A TIS-VRF-AC also sits on the TIS bus with its own subnet/device address. These commands were read
+from TIS's configuration tool ("AC Status" page) and checked on a TIS-VRF-AC (firmware
+139.71.00.00.007, simulator mode, 8 units) through an IP-COM-PORT, against the gateway's web page:
+
+| Command | Content | Reply |
+|---|---|---|
+| Read unit N | `0x201E [00 01 N]` | `0x201F [00 01 N, on, -, -, setpoint, mode, fan, room]` |
+| Set unit N | `0x201E [01 01 N, on, mode, fan, setpoint, mode, fan, 00]` | `0x201F [01 01 N, F8]` |
+| List units | `0x2024 [8E]` | `0x2025 [8E, ?, count, N…]` |
+
+- N is the unit's number on that gateway, from 1. Bytes 4 and 5 of the read reply echo the last
+  command (they read 0 while the unit is off); bytes 7 and 8 hold what the unit really runs, so those
+  are used.
+- Mode: 0 cool, 1 heat, 2 fan, 4 dry. Fan: 1 high, 2 medium, 3 low. Setpoint and room in °C.
+  3 (automatic) and fan 0 (automatic) are accepted, but the simulator kept running cool and low, so
+  they are not offered.
+- A command always carries the whole state, so the transport fills in what the command does not change
+  from the last read (and reads first if it has none).
+- After a command the read keeps showing the old state for one to a few seconds; the hub's 20 s hold
+  covers it. A read is about 0.3 s, so a gateway with 32 units takes about 10 s per cycle.
+- The TIS bus gives no capabilities, faults, master unit or vanes: every gateway reports cool, heat,
+  fan and dry, three fan speeds and 16-30 °C.
+- `bus.py` shares one UDP 6000 socket between the TIS bus entry and VRF entries; two sockets on the
+  same port would each miss replies the other received.
+- Not used yet: unit names (`0x2024 [90 n]` read, `[91 n + 20 characters]` write) and the change
+  notices `0xE3DB`.

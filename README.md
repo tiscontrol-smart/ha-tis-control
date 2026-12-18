@@ -10,8 +10,9 @@ connected through **TIS-VRF-AC** gateways show every indoor unit on its own.
 
 - A TIS installation with at least one **TIS IP gateway** (IP-COM-PORT, GTY, or an RCU with IP) on the
   same network as Home Assistant.
-- For VRF: one or more **TIS-VRF-AC** gateways on an RS485 line, reached through a USB-RS485 adapter on
-  the Home Assistant machine or an RS485-to-Ethernet converter.
+- For VRF: one or more **TIS-VRF-AC** gateways, reached either over the **TIS bus** through a TIS IP
+  gateway (IP-COM-PORT), or on an RS485 line through a USB-RS485 adapter on the Home Assistant machine
+  or an RS485-to-Ethernet converter.
 - Home Assistant 2026.3 or newer. Home Assistant needs to receive UDP broadcasts on port **6000** from the
   gateway — on Home Assistant OS and a Docker container with host networking this works out of the box.
 
@@ -48,12 +49,22 @@ To change the gateway address later: **TIS Control → ⋮ → Reconfigure**.
 
 ### VRF indoor units (TIS-VRF-AC)
 
+**Over the TIS bus (simplest):** connect each TIS-VRF-AC's TIS-BUS terminals to the bus of a TIS IP
+gateway (IP-COM-PORT) and give every TIS-VRF-AC its own subnet/device address (TIS Device Search). Then
+**Add integration → TIS Control → TIS-VRF-AC gateways → Over the TIS bus**, enter the IP gateway's
+address and the TIS-VRF-AC addresses (for example `1/180, 1/181`). Each TIS-VRF-AC is asked for its
+indoor units; they are numbered 1, 2, 3 … in the gateway's own order. Over the TIS bus each unit offers
+on/off, cool, heat, fan and dry, three fan speeds and the setpoint; vanes and fault codes are only
+available over Modbus. A TIS bus entry and VRF entries share the same connection on port 6000.
+
+**Over Modbus RTU:**
+
 1. On each TIS-VRF-AC's web page (*Serial settings*, port **A,B**) give it its own Modbus address
    (1, 2, 3 …; factory default 1). Gateways ship at **9600 baud, 8 data bits, even parity, 1 stop bit**
    (8E1); keep the same settings on every gateway of the line. Wire the A,B ports A-to-A and B-to-B on
    one line. The gateway's own network port does not speak Modbus: use a USB-RS485 adapter or an
    RS485-to-Ethernet converter.
-2. **Add integration → TIS Control → A line of TIS-VRF-AC gateways**, then choose the USB-RS485
+2. **Add integration → TIS Control → TIS-VRF-AC gateways**, then choose the USB-RS485
    adapter (for example `/dev/serial/by-id/…`) or the converter's IP address and port. A transparent
    converter passes Modbus RTU as it is; a Modbus TCP converter translates it. Choose the parity the
    gateways use (even unless changed); a converter's serial side is set on the converter.
@@ -66,8 +77,9 @@ left-right vanes, room temperature), a **Fault** sensor and a **Fault code** sen
 fan speeds and vanes the VRF system reports as supported are offered. Units are read every 10 seconds,
 so changes made on wall controllers appear within that time.
 
-VRF support is new and has been tested against a software simulator of the gateway's documented Modbus
-table; please report what you see on your system.
+VRF support is new. The TIS bus route has been checked on a TIS-VRF-AC in its simulator mode; the
+Modbus route against a software simulator of the gateway's documented Modbus table. Please report what
+you see on your system.
 
 ## Supported
 
@@ -87,7 +99,7 @@ table; please report what you see on your system.
 - Sensors, security, audio and dry contacts are not supported yet.
 - VRF: the auto, sleep and other special modes some brands have are shown but cannot be set (the
   gateway's Modbus table has no value for them). Units added to the VRF later need the line to be
-  deleted and added again. The VRF line is only reached over Modbus for now, not through the TIS bus.
+  deleted and added again. Over the TIS bus, automatic mode and automatic fan are not offered yet.
 
 ## Removing
 
