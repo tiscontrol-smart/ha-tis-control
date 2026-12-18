@@ -10,6 +10,9 @@ from .transport import VrfNoReply, VrfTransport
 
 _LOGGER = logging.getLogger(__name__)
 
+# Extra passes over the units that did not answer the first time.
+SILENT_RETRIES = 2
+
 
 def parse_numbers(text: str, low: int, high: int) -> list[int]:
     """Parse "1, 2, 5-7" into [1, 2, 5, 6, 7]; every number must be in low..high. Raises ValueError."""
@@ -57,6 +60,24 @@ async def async_discover(
             continue
         listed = await transport.list_units(gateway)
         statuses = await transport.read_units(gateway, addresses if listed is None else listed)
-        units = [unit for unit, status in statuses.items() if status is not None and status.present]
+        # On a busy bus a unit now and then misses its reply: ask the silent ones again before giving up.
+        for _ in range(SILENT_RETRIES):
+            missing = [unit for unit, status in statuses.items() if status is None]
+            if not missing:
+                break
+            statuses.update(await transport.read_units(gateway, missing))
+        if listed is not None:
+            # The gateway's own list is the truth: a listed unit that stayed silent is still added, and shows
+            # as unavailable until it answers, rather than being left out of the setup for good.
+            units = list(listed)
+            silent_units = [unit for unit in listed if statuses.get(unit) is None]
+            if silent_units:
+                _LOGGER.warning(
+                    "VRF gateway %s: units %s did not answer during setup; they are added anyway",
+                    gateway,
+                    ", ".join(str(unit) for unit in silent_units),
+                )
+        else:
+            units = [unit for unit, status in statuses.items() if status is not None and status.present]
         found.append(FoundGateway(gateway, caps, sorted(units)))
     return found, silent

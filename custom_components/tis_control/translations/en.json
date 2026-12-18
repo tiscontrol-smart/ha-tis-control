@@ -109,7 +109,7 @@
       },
       "vrf_confirm": {
         "title": "VRF units found",
-        "description": "{count} indoor units answered:\n{summary}\n\nEach becomes a climate entity, a fault sensor and a fault code sensor."
+        "description": "{count} indoor units found:\n{summary}\n\nEach becomes a climate entity, a fault sensor and a fault code sensor."
       }
     },
     "error": {

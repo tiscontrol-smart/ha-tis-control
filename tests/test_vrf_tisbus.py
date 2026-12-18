@@ -28,6 +28,7 @@ from tis_smartbus import Telegram
 from custom_components.tis_control import bus
 from custom_components.tis_control.const import DOMAIN
 from custom_components.tis_control.vrf import tisbus
+from custom_components.tis_control.vrf.discovery import async_discover
 from custom_components.tis_control.vrf.model import FanSpeed, Mode, Power, UnitAddress, UnitCommand
 from custom_components.tis_control.vrf.tisbus import (
     TisBusVrfTransport,
@@ -64,6 +65,7 @@ class FakeVrfBus:
         self.connects = self.closes = 0
         self.sent: list[tuple[int, int, int, bytes]] = []
         self.routes: dict[tuple[int, int], str] = {}
+        self.drop: dict[int, int] = {}  # unit number -> how many status reads it still leaves unanswered
         FakeVrfBus.instances.append(self)
 
     async def connect(self) -> None:
@@ -90,6 +92,9 @@ class FakeVrfBus:
         elif opcode == 0x201E and content[:2] == b"\x00\x01":
             unit = self.units.get(content[2])
             if unit is None:
+                return
+            if self.drop.get(content[2], 0) > 0:
+                self.drop[content[2]] -= 1
                 return
             on_mode, on_fan = (unit.mode, unit.fan) if unit.on else (0, 0)
             self._reply(0x201F, bytes([0, 1, content[2], unit.on, on_mode, on_fan, unit.setpoint, unit.mode, unit.fan, unit.room]))
@@ -272,3 +277,16 @@ async def test_existing_entry_setup(hass: HomeAssistant, vrf_bus: type[FakeVrfBu
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert hass.states.get("climate.vrf_unit_1_gateway_1_180").attributes["current_temperature"] == 21
+
+
+async def test_setup_retries_and_keeps_listed_units(hass: HomeAssistant, vrf_bus: type[FakeVrfBus]) -> None:
+    transport = _transport(hass)
+    await transport.connect()
+    sim = vrf_bus.instances[0]
+    # Unit 4 misses its first read (both attempts) but answers the retry; unit 7 never answers.
+    sim.drop = {4: tisbus.ATTEMPTS, 7: 1000}
+    found, silent = await async_discover(transport, [VRF_ID], [0])
+    assert silent == []
+    assert found[0].units == [UnitAddress(0, i) for i in range(8)]  # all eight, as the gateway lists them
+    assert sim.drop[4] == 0  # unit 4 was read again and answered
+    await transport.close()
