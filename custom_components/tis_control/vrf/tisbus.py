@@ -213,6 +213,10 @@ class TisBusVrfTransport(VrfTransport):
         if self._bus is None:
             raise VrfConnectionError("not connected")
         subnet, device = gateway_address(gateway)
+        # Send straight to the IP gateway the user named. The bus library broadcasts to 255.255.255.255
+        # until a reply teaches it the route, and on a machine with more than one address that broadcast
+        # can leave from an address the IP gateway cannot answer, so the first reply would never come.
+        self._bus.routes.setdefault((subnet, device), self.host)
         async with self._lock:
             for _ in range(ATTEMPTS):
                 future: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()

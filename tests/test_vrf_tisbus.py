@@ -63,6 +63,7 @@ class FakeVrfBus:
         self.silent = False
         self.connects = self.closes = 0
         self.sent: list[tuple[int, int, int, bytes]] = []
+        self.routes: dict[tuple[int, int], str] = {}
         FakeVrfBus.instances.append(self)
 
     async def connect(self) -> None:
@@ -151,6 +152,8 @@ async def test_transport_lists_reads_and_writes(hass: HomeAssistant, vrf_bus: ty
     assert units == [UnitAddress(0, i) for i in range(8)]
     assert [transport.unit_label(u) for u in units[:2]] == ["1", "2"]
     assert transport.gateway_label(VRF_ID) == "1/180"
+    # Requests go straight to the IP gateway that was named, not to a LAN broadcast.
+    assert sim.routes[(1, 180)] == transport.host
 
     statuses = await transport.read_units(VRF_ID, [UnitAddress(0, 1), UnitAddress(0, 20)])
     assert statuses[UnitAddress(0, 1)].room_temp == 22
