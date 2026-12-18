@@ -32,6 +32,7 @@ from .const import (
     CONF_DEVICES,
     CONF_GATEWAYS,
     CONF_KIND,
+    CONF_MODULES,
     CONF_PARITY,
     CONF_SERIAL_PORT,
     CONF_SLAVES,
@@ -57,10 +58,11 @@ from .vrf.modbus import (
     DEFAULT_BAUDRATE,
     DEFAULT_PARITY,
     PARITIES,
-    transport_from_config,
 )
+from . import vrf_transport
 from .vrf.model import MAX_SYSTEM
-from .vrf.transport import VrfConnectionError
+from .vrf.tisbus import CONNECTION_TIS_BUS, parse_modules
+from .vrf.transport import VrfConnectionError, VrfTransport
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -109,6 +111,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         self._channel_counts: dict[tuple[int, int], int] = {}
         self._vrf: dict[str, Any] = {}
         self._vrf_found: list[FoundGateway] = []
+        self._vrf_labels: VrfTransport | None = None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Choose what to add: a TIS bus gateway, or a line of VRF gateways."""
@@ -254,11 +257,43 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             data={CONF_HOST: self._host, CONF_PORT: self._port, CONF_DEVICES: devices},
         )
 
-    # ---- VRF: TIS-VRF-AC gateways on one Modbus line ----
+    # ---- VRF: TIS-VRF-AC gateways on one Modbus line, or on the TIS bus ----
 
     async def async_step_vrf(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """How the VRF gateways' RS485 line reaches Home Assistant."""
-        return self.async_show_menu(step_id="vrf", menu_options=["vrf_serial", "vrf_network"])
+        return self.async_show_menu(step_id="vrf", menu_options=["vrf_tis_bus", "vrf_serial", "vrf_network"])
+
+    async def async_step_vrf_tis_bus(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The TIS-VRF-AC gateways' own TIS bus connection, through a TIS IP gateway (IP-COM-PORT)."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            line = {
+                CONF_CONNECTION: CONNECTION_TIS_BUS,
+                CONF_HOST: user_input[CONF_HOST].strip(),
+                CONF_PORT: user_input[CONF_PORT],
+            }
+            try:
+                modules = parse_modules(user_input[CONF_MODULES])
+            except ValueError:
+                errors[CONF_MODULES] = "invalid_modules"
+            else:
+                unique_id = f"vrf:tis_bus:{','.join(str(m) for m in modules)}"
+                result = await self._async_vrf_found(line, modules, [], unique_id, errors)
+                if result is not None:
+                    return result
+        values = user_input or {}
+        return self.async_show_form(
+            step_id="vrf_tis_bus",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_HOST, default=values.get(CONF_HOST, "")): str,
+                    vol.Required(CONF_PORT, default=values.get(CONF_PORT, DEFAULT_PORT)): int,
+                    vol.Required(CONF_MODULES, default=values.get(CONF_MODULES, "")): str,
+                }
+            ),
+            errors=errors,
+            description_placeholders=self._vrf_placeholders(),
+        )
 
     async def async_step_vrf_serial(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """An RS485 adapter plugged into this machine (USB-RS485)."""
@@ -352,16 +387,23 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             errors[CONF_SYSTEMS] = "invalid_systems"
         if errors:
             return None
+        return await self._async_vrf_found(line, slaves, systems, unique_id, errors)
+
+    async def _async_vrf_found(
+        self, line: dict[str, Any], gateways: list[int], systems: list[int], unique_id: str, errors: dict[str, str]
+    ) -> ConfigFlowResult | None:
+        """Open the line and look for the gateways and their units."""
         await self.async_set_unique_id(unique_id, raise_on_progress=False)
         self._abort_if_unique_id_configured()
         try:
-            transport = transport_from_config(line)
+            transport: VrfTransport = vrf_transport(self.hass, line)
         except ValueError:
             errors["base"] = "cannot_connect"
             return None
+        self._vrf_labels = transport
         try:
             await transport.connect()
-            found, silent = await async_discover(transport, slaves, systems)
+            found, silent = await async_discover(transport, gateways, systems)
         except VrfConnectionError:
             errors["base"] = "cannot_connect"
             return None
@@ -371,7 +413,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             return None
         finally:
             await transport.close()
-        self._vrf = {**line, "silent": silent}
+        self._vrf = {**line, "silent": [transport.gateway_label(g) for g in silent]}
         if silent:
             errors["base"] = "vrf_gateway_silent"
             return None
@@ -383,9 +425,14 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_vrf_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show what was found; create the entry on confirm."""
+        transport = self._vrf_labels
+        assert transport is not None  # set by the search that led here
         if user_input is not None:
             line = {k: v for k, v in self._vrf.items() if k != "silent"}
             where = line.get(CONF_SERIAL_PORT) or f"{line[CONF_HOST]}:{line[CONF_PORT]}"
+            if line.get(CONF_CONNECTION) == CONNECTION_TIS_BUS:
+                modules = ", ".join(transport.gateway_label(g.gateway) for g in self._vrf_found)
+                where = f"{modules} via {line[CONF_HOST]}"
             return self.async_create_entry(
                 title=f"TIS VRF {where}",
                 data={
@@ -402,8 +449,8 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
                 },
             )
         summary = "\n".join(
-            f"- Gateway {g.gateway} ({g.capabilities.brand_name}): {len(g.units)} indoor units"
-            + (f", {g.units[0]} to {g.units[-1]}" if g.units else "")
+            f"- Gateway {transport.gateway_label(g.gateway)} ({g.capabilities.brand_name}): {len(g.units)} indoor units"
+            + (f", {transport.unit_label(g.units[0])} to {transport.unit_label(g.units[-1])}" if g.units else "")
             for g in self._vrf_found
         )
         return self.async_show_form(

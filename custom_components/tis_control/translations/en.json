@@ -6,7 +6,7 @@
         "description": "What do you want to add?",
         "menu_options": {
           "gateway": "A TIS bus gateway (lighting, curtains, AC panels, scenes)",
-          "vrf": "A line of TIS-VRF-AC gateways (each VRF indoor unit on its own)"
+          "vrf": "TIS-VRF-AC gateways (each VRF indoor unit on its own)"
         }
       },
       "gateway": {
@@ -50,10 +50,25 @@
       },
       "vrf": {
         "title": "VRF gateways",
-        "description": "How is the RS485 line of the TIS-VRF-AC gateways connected to Home Assistant?",
+        "description": "How do the TIS-VRF-AC gateways reach Home Assistant?",
         "menu_options": {
+          "vrf_tis_bus": "Over the TIS bus, through a TIS IP gateway (IP-COM-PORT)",
           "vrf_serial": "An RS485 adapter plugged into this machine (USB-RS485)",
           "vrf_network": "An RS485-to-Ethernet converter on the network"
+        }
+      },
+      "vrf_tis_bus": {
+        "title": "VRF gateways on the TIS bus",
+        "description": "Home Assistant asks each TIS-VRF-AC for its indoor units and reads them. Gateways that did not answer last time: {silent}.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "modules": "TIS-VRF-AC addresses"
+        },
+        "data_description": {
+          "host": "The IP address of a TIS IP gateway (IP-COM-PORT) on the same TIS bus as the TIS-VRF-AC gateways.",
+          "port": "6000 unless it was changed on the IP gateway.",
+          "modules": "The TIS bus address (subnet/device) of each TIS-VRF-AC, as TIS Device Search shows it, separated by commas, for example 1/180, 1/181."
         }
       },
       "vrf_serial": {
@@ -105,7 +120,8 @@
       "invalid_slaves": "Use numbers from 1 to 247, separated by commas, for example 1, 2, 3, 4.",
       "invalid_systems": "Use numbers from 0 to 20, for example 0-7.",
       "vrf_gateway_silent": "No answer from gateway {silent}. Check its address on its web page, the RS485 wiring (A/B) and the line settings, or remove it from the list.",
-      "vrf_no_units": "The gateways answered but report no indoor units in these outdoor unit addresses. Check the addresses, or that the gateway sees the VRF (its web page lists the units)."
+      "vrf_no_units": "The gateways answered but report no indoor units in these outdoor unit addresses. Check the addresses, or that the gateway sees the VRF (its web page lists the units).",
+      "invalid_modules": "Use subnet/device addresses from 1/1 to 254/254, separated by commas, for example 1/180, 1/181."
     },
     "abort": {
       "already_configured": "This TIS site is already set up",

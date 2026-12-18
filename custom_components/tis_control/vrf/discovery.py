@@ -39,7 +39,8 @@ class FoundGateway:
 async def async_discover(
     transport: VrfTransport, gateways: list[int], systems: list[int]
 ) -> tuple[list[FoundGateway], list[int]]:
-    """Ask each gateway for its capabilities and read every address in the given systems.
+    """Ask each gateway for its capabilities and read its units: the ones it lists when the transport can
+    ask for them (the TIS bus), otherwise every address in the given systems.
 
     Returns the gateways that answered with the units present behind each, and the gateways that did not
     answer at all.
@@ -54,7 +55,8 @@ async def async_discover(
             _LOGGER.debug("VRF gateway %s did not answer: %s", gateway, err)
             silent.append(gateway)
             continue
-        statuses = await transport.read_units(gateway, addresses)
+        listed = await transport.list_units(gateway)
+        statuses = await transport.read_units(gateway, addresses if listed is None else listed)
         units = [unit for unit, status in statuses.items() if status is not None and status.present]
         found.append(FoundGateway(gateway, caps, sorted(units)))
     return found, silent

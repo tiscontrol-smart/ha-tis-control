@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import cast
+from collections.abc import Mapping
+from typing import Any, cast
 
 from tis_smartbus import TISConnectionError, TISGateway
 
@@ -12,8 +13,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
 
+from . import bus
 from .const import (
     CONF_CAPABILITIES,
+    CONF_CONNECTION,
     CONF_DEVICES,
     CONF_GATEWAYS,
     CONF_KIND,
@@ -26,7 +29,8 @@ from .vrf.entity import gateway_identifier
 from .vrf.hub import GatewayConfig, VrfHub
 from .vrf.modbus import transport_from_config
 from .vrf.model import Capabilities, UnitAddress
-from .vrf.transport import VrfError
+from .vrf.tisbus import CONNECTION_TIS_BUS, TisBusVrfTransport
+from .vrf.transport import VrfError, VrfTransport
 
 PLATFORMS = [Platform.BUTTON, Platform.CLIMATE, Platform.COVER, Platform.LIGHT, Platform.SWITCH]
 VRF_PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.SENSOR]
@@ -48,9 +52,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: TISAnyConfigEntry) -> bo
 
 
 async def _async_setup_bus(hass: HomeAssistant, entry: TISConfigEntry) -> bool:
-    gateway = TISGateway(entry.data[CONF_HOST], entry.data[CONF_PORT])
     try:
-        await gateway.connect()
+        gateway = await bus.async_acquire(hass, entry.data[CONF_HOST], entry.data[CONF_PORT], TISGateway)
     except TISConnectionError as err:
         raise ConfigEntryNotReady(
             translation_domain=DOMAIN,
@@ -74,8 +77,23 @@ async def _async_setup_bus(hass: HomeAssistant, entry: TISConfigEntry) -> bool:
     return True
 
 
+def vrf_transport(hass: HomeAssistant, data: Mapping[str, Any]) -> VrfTransport:
+    """The transport for a VRF line: the TIS bus (sharing this machine's TIS bus connection) or Modbus."""
+    if data.get(CONF_CONNECTION) != CONNECTION_TIS_BUS:
+        return transport_from_config(data)
+    host, port = data[CONF_HOST], data[CONF_PORT]
+
+    async def acquire() -> TISGateway:
+        return await bus.async_acquire(hass, host, port, TISGateway)
+
+    async def release(gateway: TISGateway) -> None:
+        await bus.async_release(hass, gateway)
+
+    return TisBusVrfTransport(host, port, acquire, release)
+
+
 async def _async_setup_vrf(hass: HomeAssistant, entry: TISAnyConfigEntry) -> bool:
-    transport = transport_from_config(entry.data)
+    transport = vrf_transport(hass, entry.data)
     gateways = [
         GatewayConfig(
             gateway=g["slave"],
@@ -100,7 +118,7 @@ async def _async_setup_vrf(hass: HomeAssistant, entry: TISAnyConfigEntry) -> boo
         device = registry.async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={gateway_identifier(entry.entry_id, gateway.gateway)},
-            name=f"TIS-VRF-AC gateway {gateway.gateway}",
+            name=f"TIS-VRF-AC gateway {transport.gateway_label(gateway.gateway)}",
             manufacturer="TIS Control",
             model=f"TIS-VRF-AC ({caps.brand_name})" if caps else "TIS-VRF-AC",
         )

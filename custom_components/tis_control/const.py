@@ -50,6 +50,8 @@ CONF_BAUDRATE = "baudrate"
 CONF_PARITY = "parity"
 CONF_GATEWAYS = "gateways"
 CONF_SLAVES = "slaves"
+# TIS bus addresses (subnet/device) of TIS-VRF-AC gateways reached over the TIS bus.
+CONF_MODULES = "modules"
 CONF_SYSTEMS = "systems"
 CONF_UNITS = "units"
 CONF_CAPABILITIES = "capabilities"

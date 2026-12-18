@@ -33,7 +33,7 @@ class VrfEntity(Entity):
         caps = hub.capabilities.get(gateway)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._unit_id)},
-            name=f"VRF unit {unit} (gateway {gateway})",
+            name=f"VRF unit {hub.transport.unit_label(unit)} (gateway {hub.transport.gateway_label(gateway)})",
             manufacturer=caps.brand_name if caps else None,
             model="VRF indoor unit",
         )
@@ -65,5 +65,8 @@ class VrfEntity(Entity):
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="vrf_no_reply",
-                translation_placeholders={"unit": str(self.key[1]), "gateway": str(self.key[0])},
+                translation_placeholders={
+                    "unit": self.hub.transport.unit_label(self.key[1]),
+                    "gateway": self.hub.transport.gateway_label(self.key[0]),
+                },
             ) from err

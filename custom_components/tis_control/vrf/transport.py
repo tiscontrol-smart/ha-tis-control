@@ -1,11 +1,10 @@
 """How the integration reaches TIS-VRF-AC gateways: the part a TIS-bus transport would replace.
 
-The hub (hub.py) only talks to a VrfTransport. Today there is one, Modbus RTU (modbus.py), over a serial
-RS485 port or an RS485-to-Ethernet converter. A transport over the TIS bus (opcodes 0x201E/0x201F reads,
-0xE3DB change notices) can be added later by implementing the same four calls; nothing above this layer
-needs to change.
+The hub (hub.py) only talks to a VrfTransport. There are two: Modbus RTU (modbus.py), over a serial
+RS485 port or an RS485-to-Ethernet converter, and the TIS bus (tisbus.py), through a TIS IP gateway.
 
-A "gateway" here is one TIS-VRF-AC, named by the transport's own id for it (the Modbus slave id).
+A "gateway" here is one TIS-VRF-AC, named by the transport's own id for it (the Modbus slave id, or the
+module's TIS bus address).
 """
 
 from __future__ import annotations
@@ -35,6 +34,19 @@ class VrfTransport(ABC):
     @abstractmethod
     def name(self) -> str:
         """Human description of the line, for logs and diagnostics."""
+
+    def gateway_label(self, gateway: int) -> str:
+        """How people know this gateway (shown in device names)."""
+        return str(gateway)
+
+    def unit_label(self, unit: UnitAddress) -> str:
+        """How people know this unit (shown in device names)."""
+        return str(unit)
+
+    async def list_units(self, gateway: int) -> list[UnitAddress] | None:
+        """The units this gateway reports, when the transport can ask for them; None when it cannot (then
+        discovery reads every address instead). Raises VrfNoReply."""
+        return None
 
     @abstractmethod
     async def connect(self) -> None:

@@ -135,7 +135,7 @@ FAN_FROM_CAPABILITY = {
 }
 
 BRANDS = {
-    0x01: "Hitachi", 0x02: "Daikin", 0x03: "Toshiba", 0x04: "Mitsubishi Heavy Industries",
+    0x00: "VRF", 0x01: "Hitachi", 0x02: "Daikin", 0x03: "Toshiba", 0x04: "Mitsubishi Heavy Industries",
     0x05: "Mitsubishi Electric", 0x06: "Gree", 0x07: "Hisense", 0x08: "Midea", 0x09: "Haier", 0x0A: "LG",
     0x0D: "Samsung", 0x0E: "AUX", 0x0F: "Panasonic", 0x10: "York", 0x13: "Gree (4th generation)",
     0x15: "McQuay", 0x18: "TCL", 0x19: "Chigo", 0x1A: "Tianjia", 0x23: "York water machine",

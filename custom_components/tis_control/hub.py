@@ -16,6 +16,7 @@ from tis_smartbus import commands as cmd
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 
+from . import bus
 from .const import (
     CONFIRM_TIMEOUT,
     KIND_LIGHT,
@@ -91,7 +92,7 @@ class TISHub:
         if self._scan is not None:
             self._scan.cancel()
             await asyncio.wait([self._scan])
-        await self.gateway.close()
+        await bus.async_release(self.hass, self.gateway)
 
     @callback
     def subscribe(self, address: Address, update: Callable[[], None]) -> CALLBACK_TYPE:
