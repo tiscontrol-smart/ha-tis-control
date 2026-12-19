@@ -16,16 +16,19 @@ from tis_smartbus import commands as cmd
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 
-from . import bus
+from . import bus, bus_sensors
 from .const import (
     CONFIRM_TIMEOUT,
+    KIND_BINARY_SENSOR,
     KIND_LIGHT,
+    KIND_SENSOR,
     KIND_SWITCH,
     MAX_PARALLEL_READS,
     MISSES_BEFORE_UNAVAILABLE,
     POLL_INTERVAL,
     READ_ATTEMPTS,
     SEND_ATTEMPTS,
+    SENSOR_POLL_INTERVAL,
 )
 
 if TYPE_CHECKING:
@@ -76,22 +79,39 @@ class TISHub:
         # Channel commands waiting for the module's confirmation: (level, future) per channel.
         self._pending: dict[tuple[int, int, int], list[tuple[int, asyncio.Future[None]]]] = defaultdict(list)
         self._scan: asyncio.Task[None] | None = None
+        # Last value of each sensor field, and the reads that keep them fresh: (address, read name).
+        self.sensors: dict[tuple[int, int, str], int | float | bool] = {}
+        self._sensor_reads: set[tuple[Address, str]] = {
+            ((d["subnet"], d["device"]), d["read"])
+            for d in devices
+            if d["type"] in (KIND_SENSOR, KIND_BINARY_SENSOR)
+        }
+        self._sensor_misses: dict[tuple[Address, str], int] = {}
+        self._sensor_scan: asyncio.Task[None] | None = None
 
     async def async_start(self) -> None:
         """Start listening to the bus, read every output module once, then keep reading them."""
         self._unsubs.append(self.gateway.add_listener(self._on_telegram))
-        await self._async_scan()
+        await asyncio.gather(self._async_scan(), self._async_scan_sensors())
         self._unsubs.append(
             async_track_time_interval(self.hass, self._start_scan, POLL_INTERVAL, name="TIS Control poll")
         )
+        if self._sensor_reads:
+            self._unsubs.append(
+                async_track_time_interval(
+                    self.hass, self._start_sensor_scan, SENSOR_POLL_INTERVAL, name="TIS Control sensor poll"
+                )
+            )
 
     async def async_stop(self) -> None:
         """Stop listening, stop a scan in progress, then close the connection."""
         while self._unsubs:
             self._unsubs.pop()()
-        if self._scan is not None:
-            self._scan.cancel()
-            await asyncio.wait([self._scan])
+        scans = [scan for scan in (self._scan, self._sensor_scan) if scan is not None]
+        for scan in scans:
+            scan.cancel()
+        if scans:
+            await asyncio.wait(scans)
         await bus.async_release(self.hass, self.gateway)
 
     @callback
@@ -133,6 +153,36 @@ class TISHub:
     async def _async_scan(self) -> None:
         """Read every output module to learn which ones answer."""
         await asyncio.gather(*(self._async_check(address) for address in sorted(self._poll_targets)))
+
+    def sensor_value(self, address: Address, read: str, field: str) -> int | float | bool | None:
+        """Return a sensor's last value, or None when it is not known or the module went silent."""
+        if self._sensor_misses.get((address, read), 0) >= MISSES_BEFORE_UNAVAILABLE:
+            return None
+        return self.sensors.get((*address, field))
+
+    @callback
+    def _start_sensor_scan(self, _now: datetime | None = None) -> None:
+        """Start a sensor scan, unless the previous one is still running (see _start_scan)."""
+        if self._sensor_scan is not None and not self._sensor_scan.done():
+            return
+        self._sensor_scan = self.entry.async_create_background_task(
+            self.hass, self._async_scan_sensors(), "TIS Control sensor scan"
+        )
+
+    async def _async_scan_sensors(self) -> None:
+        await asyncio.gather(*(self._async_check_sensor(*key) for key in sorted(self._sensor_reads)))
+
+    async def _async_check_sensor(self, address: Address, read: str) -> None:
+        """Do one sensor read. _on_telegram stores the values; this only notices a silent module."""
+        key = (address, read)
+        async with self._read_slots:
+            answered = await bus_sensors.async_read(self.gateway, address, read) is not None
+        before = self._sensor_misses.get(key, 0)
+        self._sensor_misses[key] = 0 if answered else before + 1
+        gone = self._sensor_misses[key] >= MISSES_BEFORE_UNAVAILABLE
+        if gone != (before >= MISSES_BEFORE_UNAVAILABLE):
+            _LOGGER.info("TIS sensor %s.%s is %s", *address, "not answering" if gone else "answering again")
+            self._notify(address)
 
     async def _async_check(self, address: Address) -> None:
         """Read one module and record whether it answers.
@@ -188,6 +238,10 @@ class TISHub:
         if levels:
             self._heard[address] = self.hass.loop.time()
             self._misses[address] = 0
+        for name, value in bus_sensors.decode(tel.opcode, tel.content).items():
+            if self.sensors.get((*address, name)) != value:
+                self.sensors[(*address, name)] = value
+                changed = True
         if tel.opcode == OpCode.PANEL_CONTROL_REPLY:
             field = cmd.decode_panel(tel.content)
             if field is not None:

@@ -24,6 +24,7 @@ class FakeGateway:
     fail_send = False
     lose_commands = 0
     modules: list[DiscoveredDevice] = []
+    sensor_replies: dict[tuple[tuple[int, int], int], str] = {}
 
     def __init__(self, host: str, port: int = 6000, **_: object) -> None:
         self.host, self.port = host, port
@@ -31,6 +32,9 @@ class FakeGateway:
         self.sent: list[tuple] = []
         self.levels = {(1, 5): [100, 0, 40, 0, 0, 0], (4, 200): [0] * 20}
         self.listeners: list[Callable[[Telegram], None]] = []
+        # What sensor modules answer, by (address, request opcode); a missing one stays silent.
+        self.replies: dict[tuple[tuple[int, int], int], str] = dict(FakeGateway.sensor_replies)
+        self.requests: list[tuple] = []
         self.closed = False
         self.close_calls = 0
         FakeGateway.instances.append(self)
@@ -56,6 +60,17 @@ class FakeGateway:
         if current is not None:
             self.push((subnet, device), OpCode.CHANNEL_STATUS_REPLY, bytes([len(current), *current]))
         return current
+
+    async def request(
+        self, opcode: int, subnet: int, device: int, content: bytes, reply_opcode: int, timeout: float = 2.0
+    ) -> Telegram | None:
+        # Like the library: the reply reaches the bus listeners first.
+        self.requests.append((opcode, subnet, device, content))
+        reply = self.replies.get(((subnet, device), opcode))
+        if reply is None:
+            return None
+        self.push((subnet, device), reply_opcode, bytes.fromhex(reply))
+        return Telegram(subnet, device, 0x0135, reply_opcode, 255, 255, bytes.fromhex(reply), True)
 
     def _send(self, *telegram: object) -> None:
         if FakeGateway.fail_send:
@@ -94,6 +109,7 @@ def fake_gateway() -> Generator[type[FakeGateway]]:
     FakeGateway.fail_connect = False
     FakeGateway.fail_send = False
     FakeGateway.lose_commands = 0
+    FakeGateway.sensor_replies = {}
     FakeGateway.modules = [
         DiscoveredDevice(1, 5, lookup(0x0258), "Living Dimmer"),
         DiscoveredDevice(1, 10, lookup(0x0077), ""),

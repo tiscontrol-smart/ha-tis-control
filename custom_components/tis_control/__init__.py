@@ -1,4 +1,4 @@
-"""The TIS Control integration: TIS SmartBus lighting, curtains, AC and scenes, and VRF units, locally."""
+"""The TIS Control integration: TIS SmartBus lighting, curtains, AC, scenes and sensors, and VRF units, locally."""
 
 from __future__ import annotations
 
@@ -32,7 +32,15 @@ from .vrf.model import Capabilities, UnitAddress
 from .vrf.tisbus import CONNECTION_TIS_BUS, TisBusVrfTransport
 from .vrf.transport import VrfError, VrfTransport
 
-PLATFORMS = [Platform.BUTTON, Platform.CLIMATE, Platform.COVER, Platform.LIGHT, Platform.SWITCH]
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.CLIMATE,
+    Platform.COVER,
+    Platform.LIGHT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
 VRF_PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.SENSOR]
 
 # Lighting, curtain and scene platforms only ever see a TIS bus entry; climate, sensors and diagnostics

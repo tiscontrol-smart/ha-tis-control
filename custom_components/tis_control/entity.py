@@ -51,6 +51,22 @@ class TISEntity(Entity):
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="cannot_send") from err
 
 
+class TISSensorEntity(TISEntity):
+    """One value read from a sensor or input module."""
+
+    def __init__(self, hub: TISHub, entry_id: str, spec: dict[str, Any]) -> None:
+        super().__init__(hub, entry_id, spec)
+        self.field: str = spec["field"]
+
+    @property
+    def value(self) -> int | float | bool | None:
+        return self.hub.sensor_value(self.address, self.spec["read"], self.field)
+
+    @property
+    def available(self) -> bool:
+        return self.value is not None
+
+
 class TISChannelEntity(TISEntity):
     """An output channel whose level is read back from the module."""
 

@@ -19,6 +19,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: TISAnyC
         "devices": entry.data["devices"],
         "online": {f"{s}.{d}": ok for (s, d), ok in hub.online.items()},
         "channels": {f"{s}.{d}.{c}": lvl for (s, d, c), lvl in hub.channels.items()},
+        "sensors": {f"{s}.{d}.{field}": value for (s, d, field), value in hub.sensors.items()},
         "panels": {f"{s}.{d}": {k.name: v for k, v in st.items()} for (s, d), st in hub.panels.items()},
     }
 

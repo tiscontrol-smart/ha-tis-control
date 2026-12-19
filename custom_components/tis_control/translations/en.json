@@ -38,7 +38,7 @@
       },
       "reconfigure": {
         "title": "Change the TIS gateway",
-        "description": "Enter the new IP address of a TIS IP gateway on this network. Your devices and their names stay as they are.",
+        "description": "Enter the new IP address of a TIS IP gateway on this network. Your devices and their names stay as they are. Sensors and dry contacts found on the bus are added.",
         "data": {
           "host": "Host",
           "port": "Port"
@@ -125,7 +125,7 @@
     },
     "abort": {
       "already_configured": "This TIS site is already set up",
-      "nothing_controllable": "Modules were found, but none with outputs Home Assistant can control yet. Import the device list from TIS Studio instead.",
+      "nothing_controllable": "Modules were found, but none Home Assistant can control or read yet. Import the device list from TIS Studio instead.",
       "reconfigure_successful": "Re-configuration was successful",
       "vrf_reconfigure": "A VRF line cannot be changed here. Delete it and add it again to search for its units afresh."
     }

@@ -2,7 +2,7 @@
 
 Control your **TIS Control** smart-building system from Home Assistant — locally, with no cloud.
 
-Lights, dimmers, relays, curtains, air-conditioning and scenes on the TIS bus show up as Home Assistant
+Lights, dimmers, relays, curtains, air-conditioning, scenes, sensors and dry contacts on the TIS bus show up as Home Assistant
 devices, and changes made anywhere (wall switches, panels, the TIS app) appear instantly. VRF systems
 connected through **TIS-VRF-AC** gateways show every indoor unit on its own.
 
@@ -45,7 +45,8 @@ folder and restart.
 Sites with several IP gateways are handled automatically: the integration learns which gateway each
 module sits behind and sends commands there.
 
-To change the gateway address later: **TIS Control → ⋮ → Reconfigure**.
+To change the gateway address later: **TIS Control → ⋮ → Reconfigure**. Reconfiguring also adds sensors and
+dry contacts that were not there before, so an installation made with an older version gets them too.
 
 ### VRF indoor units (TIS-VRF-AC)
 
@@ -90,13 +91,23 @@ you see on your system.
 | Curtain channels | Cover: open / close / stop |
 | AC / HVAC panels | Climate: power, mode, fan, setpoint |
 | Scenes | Button |
+| Dry contacts / digital inputs (RCU-…, input modules) | Binary sensor, on when the contact is active |
+| Motion (10-function and TIS-BEE sensors), occupancy (TIS-BEE) | Binary sensor |
+| Temperature, humidity, light level, where the sensor gives them | Sensor |
 | VRF indoor units (TIS-VRF-AC) | Climate per unit, fault and fault-code sensors |
 
 ## Known limitations
 
 - Curtain position is not reported by the modules; the cover shows the last command.
 - AC values appear once they have been changed or broadcast on the bus at least once.
-- Sensors, security, audio and dry contacts are not supported yet.
+- Security and audio are not supported yet.
+- Sensors and contacts are read every 10 seconds. Models that announce a change by themselves show it at
+  once; on the others, a contact closed for less than that can be missed.
+- A contact set as normally closed in the module is on when open. Its attributes always show whether the
+  contact itself is open or closed.
+- The light level is only added when the sensor announces it during setup.
+- Sensor support is new: the contact, motion, occupancy, humidity and light layouts come from the TIS
+  documentation and app. Please report what you see on your system.
 - VRF: the auto, sleep and other special modes some brands have are shown but cannot be set (the
   gateway's Modbus table has no value for them). Units added to the VRF later need the line to be
   deleted and added again. Over the TIS bus, automatic mode and automatic fan are not offered yet.

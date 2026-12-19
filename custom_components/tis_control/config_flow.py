@@ -25,6 +25,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
 )
 
+from . import bus_sensors
 from .const import (
     CONF_BAUDRATE,
     CONF_CAPABILITIES,
@@ -109,6 +110,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         self._port = DEFAULT_PORT
         self._found: list[DiscoveredDevice] = []
         self._channel_counts: dict[tuple[int, int], int] = {}
+        self._sensors: list[dict[str, Any]] = []
         self._vrf: dict[str, Any] = {}
         self._vrf_found: list[FoundGateway] = []
         self._vrf_labels: VrfTransport | None = None
@@ -131,6 +133,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
                 await gateway.connect()
                 self._found = await _async_discover(gateway)
                 await self._count_channels(gateway)
+                self._sensors = await bus_sensors.async_probe(gateway, self._found)
             except TISConnectionError:
                 errors["base"] = "cannot_connect"
             except Exception:
@@ -161,7 +164,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_discovered(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        devices = from_discovery(self._found, self._channel_counts)
+        devices = bus_sensors.merge(from_discovery(self._found, self._channel_counts), self._sensors)
         if not devices:
             return self.async_abort(reason="nothing_controllable")
         return self._create(devices)
@@ -175,7 +178,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.debug("Studio export rejected: %s", err)
                 errors["base"] = "invalid_studio_json"
             else:
-                return self._create(devices)
+                return self._create(bus_sensors.merge(devices, self._sensors))
         return self.async_show_form(
             step_id="studio",
             data_schema=vol.Schema(
@@ -185,7 +188,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Point an existing entry at a different gateway (new IP after a router change, etc.)."""
+        """Point an entry at a different gateway (new IP, etc.) and add sensors it does not have yet."""
         entry = self._get_reconfigure_entry()
         if entry.data.get(CONF_KIND) == KIND_VRF:
             return self.async_abort(reason="vrf_reconfigure")
@@ -199,7 +202,8 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             gateway = TISGateway(host, port)
             try:
                 await gateway.connect()
-                heard = await gateway.discover(DISCOVERY_TIMEOUT / 2)
+                heard = await _async_discover(gateway)
+                sensors = await bus_sensors.async_probe(gateway, heard)
             except TISConnectionError:
                 errors["base"] = "cannot_connect"
             finally:
@@ -211,7 +215,11 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
                     entry,
                     unique_id=unique_id,
                     title=f"TIS gateway {host}",
-                    data_updates={CONF_HOST: host, CONF_PORT: port},
+                    data_updates={
+                        CONF_HOST: host,
+                        CONF_PORT: port,
+                        CONF_DEVICES: bus_sensors.merge(entry.data[CONF_DEVICES], sensors),
+                    },
                 )
         return self.async_show_form(
             step_id="reconfigure",

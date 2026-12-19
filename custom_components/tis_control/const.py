@@ -11,6 +11,8 @@ CONF_STUDIO_JSON = "studio_json"
 
 # Modules that announce their changes are updated instantly; the poll only heals missed broadcasts.
 POLL_INTERVAL = timedelta(seconds=30)
+# Sensors and contacts are read more often: not every model announces a change by itself.
+SENSOR_POLL_INTERVAL = timedelta(seconds=10)
 
 # How many status reads may wait for a reply at once. The bus runs at 9600 baud: a read and its reply take
 # about 70 ms including the gap the gateway leaves between frames, so firing every module at once would
@@ -39,6 +41,9 @@ KIND_COVER = "cover"
 KIND_CLIMATE = "climate"
 KIND_SCENE = "scene"
 KINDS = (KIND_LIGHT, KIND_SWITCH, KIND_COVER, KIND_CLIMATE, KIND_SCENE)
+# Found by asking the modules, never part of a TIS Studio export.
+KIND_SENSOR = "sensor"
+KIND_BINARY_SENSOR = "binary_sensor"
 
 # A config entry is either a TIS bus gateway (no CONF_KIND, as entries made before VRF support) or a line
 # of TIS-VRF-AC gateways reached over Modbus.
