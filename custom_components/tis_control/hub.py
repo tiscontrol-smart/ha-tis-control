@@ -14,12 +14,15 @@ from tis_smartbus import OpCode, PanelType, Telegram, TISGateway
 from tis_smartbus import commands as cmd
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_time_interval
 
-from . import bus, bus_sensors
+from . import bus, bus_sensors, hvac
 from .const import (
     CONFIRM_TIMEOUT,
+    DOMAIN,
     KIND_BINARY_SENSOR,
+    KIND_CLIMATE,
     KIND_LIGHT,
     KIND_SENSOR,
     KIND_SWITCH,
@@ -37,6 +40,11 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 Address = tuple[int, int]
+
+
+def stand_alone_issue(entry_id: str, address: Address) -> str:
+    """The id of a module's "Stand Alone is off" message in Repairs."""
+    return f"hvac_stand_alone_{entry_id}_{address[0]}_{address[1]}"
 
 
 class TISHub:
@@ -66,11 +74,25 @@ class TISHub:
         self._subscribers: dict[Address, list[Callable[[], None]]] = defaultdict(list)
         self._unsubs: list[CALLBACK_TYPE] = []
         self._modules: set[Address] = {(d["subnet"], d["device"]) for d in devices}
-        # Only modules with lighting/relay outputs answer a channel-status read; curtain, AC and scene
-        # modules do not, and reading them would wrongly mark them unavailable.
+        # Only modules with lighting/relay outputs answer a channel-status read; curtain and scene modules
+        # and AC panels do not, and reading them would wrongly mark them unavailable.
         self._poll_targets: set[Address] = {
             (d["subnet"], d["device"]) for d in devices if d["type"] in (KIND_LIGHT, KIND_SWITCH)
         }
+        # HVAC modules do report their whole state; the other climate addresses are wall panels, which only
+        # announce changes. A Studio list does not say which is which, so those are asked once at the start.
+        climates = [d for d in devices if d["type"] == KIND_CLIMATE]
+        self._climates: set[Address] = {(d["subnet"], d["device"]) for d in climates}
+        self.hvac_modules: set[Address] = {
+            (d["subnet"], d["device"]) for d in climates if d.get("model") == hvac.MODEL
+        }
+        self._poll_targets |= self.hvac_modules
+        self._maybe_hvac: set[Address] = {
+            (d["subnet"], d["device"]) for d in climates if not d.get("model")
+        } - self._poll_targets
+        self.hvac_status: dict[Address, hvac.Status] = {}
+        self.stand_alone: dict[Address, bool] = {}
+        self._hvac_locks: dict[Address, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._read_slots = asyncio.Semaphore(MAX_PARALLEL_READS)
         # Loop time of the last level telegram heard from each module.
         self._heard: dict[Address, float] = {}
@@ -92,6 +114,7 @@ class TISHub:
     async def async_start(self) -> None:
         """Start listening to the bus, read every output module once, then keep reading them."""
         self._unsubs.append(self.gateway.add_listener(self._on_telegram))
+        await asyncio.gather(*(self._async_ask_hvac(address) for address in sorted(self._maybe_hvac)))
         await asyncio.gather(self._async_scan(), self._async_scan_sensors())
         self._unsubs.append(
             async_track_time_interval(self.hass, self._start_scan, POLL_INTERVAL, name="TIS Control poll")
@@ -128,8 +151,8 @@ class TISHub:
     def is_online(self, address: Address) -> bool:
         """Return whether the module answered its last read.
 
-        Curtain, AC and scene modules are not read (they do not answer a status read), so they count as
-        online.
+        Curtain and scene modules and AC wall panels are not read (they do not answer a status read), so
+        they count as online.
         """
         if address not in self._poll_targets:
             return True
@@ -192,14 +215,17 @@ class TISHub:
         MISSES_BEFORE_UNAVAILABLE polls in a row without an answer, so a busy bus does not make it flap.
         """
         started = self.hass.loop.time()
-        levels: list[int] | None = None
+        answered = False
         for _ in range(READ_ATTEMPTS):
             async with self._read_slots:  # a few at a time: each timeout runs from its send
-                levels = await self.gateway.read_channels(*address)
-            if levels is not None or self._heard.get(address, -math.inf) >= started:
+                if address in self.hvac_modules:
+                    answered = await self._async_read_hvac(address)
+                else:
+                    answered = await self.gateway.read_channels(*address) is not None
+            if answered or self._heard.get(address, -math.inf) >= started:
                 break
         was_online = self.online.get(address)
-        if levels is not None or self._heard.get(address, -math.inf) >= started:
+        if answered or self._heard.get(address, -math.inf) >= started:
             self._misses[address] = 0
             self.online[address] = True
             if was_online is False:
@@ -215,12 +241,84 @@ class TISHub:
             _LOGGER.info("TIS module %s.%s is not answering", *address)
             self._notify(address)
 
+    async def _async_ask_hvac(self, address: Address) -> None:
+        """Ask a climate address of unknown model once. _on_telegram notes the type of what answers."""
+        async with self._read_slots:
+            await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0)
+
+    async def _async_read_hvac(self, address: Address) -> bool:
+        """Read an HVAC module's state and its Stand Alone setting. _on_telegram stores both."""
+        reply = await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0)
+        if reply is None:
+            return False
+        await self.gateway.request(hvac.OPTION, *address, hvac.STAND_ALONE_READ, hvac.OPTION_REPLY, 1.0)
+        return True
+
+    async def async_set_hvac(self, address: Address, changes: dict[PanelType, int]) -> bool:
+        """Change some fields of an HVAC module, which only takes its whole state at once.
+
+        Returns False when the state to start from could not be read or the module did not accept the
+        command. Raises TISConnectionError when the connection is closed.
+        """
+        async with self._hvac_locks[address]:
+            if address not in self.hvac_status and not await self._async_read_hvac(address):
+                return False
+            for _ in range(SEND_ATTEMPTS):
+                # Built for each send: a wall panel may have changed another field meanwhile.
+                content = hvac.encode_set({**self.panels[address], **changes}, self.hvac_status[address].fourth)
+                reply = await self.gateway.request(hvac.SET, *address, content, hvac.SET_REPLY, 1.0)
+                if reply is not None and hvac.accepted(reply.content):
+                    self.panels[address].update(changes)
+                    self._notify(address)
+                    return True
+        return False
+
+    @callback
+    def _set_stand_alone(self, address: Address, on: bool) -> None:
+        """Remember the setting, and tell the user in Repairs while commands cannot reach the outputs."""
+        self.stand_alone[address] = on
+        issue_id = stand_alone_issue(self.entry.entry_id, address)
+        if on:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="hvac_stand_alone",
+            translation_placeholders={"module": f"{address[0]}.{address[1]}"},
+        )
+
+    @callback
+    def _on_hvac_telegram(self, address: Address, tel: Telegram) -> bool:
+        """Store what an HVAC module says about itself. Returns whether an entity must be updated."""
+        changed = False
+        if address not in self.hvac_modules:
+            self.hvac_modules.add(address)
+            self._poll_targets.add(address)
+            changed = True
+        if (status := hvac.decode_status(tel.opcode, tel.content)) is not None:
+            self._heard[address] = self.hass.loop.time()
+            self._misses[address] = 0
+            self.hvac_status[address] = status
+            self.panels[address].update(status.fields)
+            changed = True
+        stand_alone = hvac.decode_stand_alone(tel.opcode, tel.content)
+        if stand_alone is not None and stand_alone != self.stand_alone.get(address):
+            self._set_stand_alone(address, stand_alone)
+            changed = True
+        return changed
+
     @callback
     def _on_telegram(self, tel: Telegram) -> None:
         address = tel.source
         if address not in self._modules:
             return
         changed = False
+        if tel.device_type == hvac.DEVICE_TYPE and address in self._climates:
+            changed = self._on_hvac_telegram(address, tel)
         levels = cmd.decode_channel_levels(tel.opcode, tel.content)
         for item in levels:
             key = (*address, item.channel)

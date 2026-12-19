@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 
 from . import bus
 from .const import (
@@ -24,7 +24,7 @@ from .const import (
     DOMAIN,
     KIND_VRF,
 )
-from .hub import TISHub
+from .hub import TISHub, stand_alone_issue
 from .vrf.entity import gateway_identifier
 from .vrf.hub import GatewayConfig, VrfHub
 from .vrf.modbus import transport_from_config
@@ -138,3 +138,9 @@ async def _async_setup_vrf(hass: HomeAssistant, entry: TISAnyConfigEntry) -> boo
 
 async def async_unload_entry(hass: HomeAssistant, entry: TISAnyConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, VRF_PLATFORMS if is_vrf(entry) else PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: TISAnyConfigEntry) -> None:
+    """Take this entry's messages out of Repairs."""
+    for device in entry.data.get(CONF_DEVICES, ()):
+        ir.async_delete_issue(hass, DOMAIN, stand_alone_issue(entry.entry_id, (device["subnet"], device["device"])))

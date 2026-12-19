@@ -25,6 +25,8 @@ class FakeGateway:
     lose_commands = 0
     modules: list[DiscoveredDevice] = []
     sensor_replies: dict[tuple[tuple[int, int], int], str] = {}
+    sensor_types: dict[tuple[int, int], int] = {}
+    request_hook = None
 
     def __init__(self, host: str, port: int = 6000, **_: object) -> None:
         self.host, self.port = host, port
@@ -35,6 +37,9 @@ class FakeGateway:
         # What sensor modules answer, by (address, request opcode); a missing one stays silent.
         self.replies: dict[tuple[tuple[int, int], int], str] = dict(FakeGateway.sensor_replies)
         self.requests: list[tuple] = []
+        self.device_types: dict[tuple[int, int], int] = dict(FakeGateway.sensor_types)
+        # Called with each request before it is answered, so a test can play a module that keeps state.
+        self.on_request: Callable[[int, tuple[int, int], bytes], None] | None = FakeGateway.request_hook
         self.closed = False
         self.close_calls = 0
         FakeGateway.instances.append(self)
@@ -66,6 +71,10 @@ class FakeGateway:
     ) -> Telegram | None:
         # Like the library: the reply reaches the bus listeners first.
         self.requests.append((opcode, subnet, device, content))
+        if FakeGateway.fail_send:
+            raise TISConnectionError("not connected")
+        if self.on_request is not None:
+            self.on_request(opcode, (subnet, device), content)
         reply = self.replies.get(((subnet, device), opcode))
         if reply is None:
             return None
@@ -96,9 +105,11 @@ class FakeGateway:
     def panel(self, subnet: int, device: int, kind, value: int) -> None:
         self._send("panel", subnet, device, int(kind), value)
 
-    def push(self, src: tuple[int, int], opcode: int, content: bytes) -> None:
+    def push(self, src: tuple[int, int], opcode: int, content: bytes, device_type: int | None = None) -> None:
         """Simulate a telegram heard on the bus."""
-        tel = Telegram(src[0], src[1], 0x0258, opcode, 255, 255, content, True)
+        if device_type is None:
+            device_type = self.device_types.get(src, 0x0258)
+        tel = Telegram(src[0], src[1], device_type, opcode, 255, 255, content, True)
         for listener in list(self.listeners):
             listener(tel)
 
@@ -110,6 +121,8 @@ def fake_gateway() -> Generator[type[FakeGateway]]:
     FakeGateway.fail_send = False
     FakeGateway.lose_commands = 0
     FakeGateway.sensor_replies = {}
+    FakeGateway.sensor_types = {}
+    FakeGateway.request_hook = None
     FakeGateway.modules = [
         DiscoveredDevice(1, 5, lookup(0x0258), "Living Dimmer"),
         DiscoveredDevice(1, 10, lookup(0x0077), ""),

@@ -1,0 +1,190 @@
+"""The HVAC module: its status frame, commands, room temperature and Stand Alone setting."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from tis_smartbus import PanelType
+
+from homeassistant.const import ATTR_ENTITY_ID, CONF_HOST, CONF_PORT, STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
+
+from custom_components.tis_control import hvac
+from custom_components.tis_control.const import CONF_DEVICES, DOMAIN
+
+ADDRESS = (1, 10)
+OFF = "001e00017f1e011e1e00"  # LIVE: off, cool, fan auto, no room sensor, setpoints 30
+ENTITY = "climate.plant_ac"
+SPEC = {"id": "ac", "name": "AC", "module": "Plant", "model": hvac.MODEL, "type": "climate", "subnet": 1, "device": 10}
+
+
+class Module:
+    """Plays the module: keeps the state it was given and answers as the real one does."""
+
+    gateways: list = []
+
+    def __init__(self, gateway_class, state: str = OFF, stand_alone: bool = True) -> None:
+        self.state, self.stand_alone = bytearray.fromhex(state), stand_alone
+        self.commands: list[str] = []
+        self.silent = False
+        gateway_class.sensor_types = {ADDRESS: hvac.DEVICE_TYPE}
+        gateway_class.request_hook = self.on_request
+
+    def on_request(self, opcode: int, address: tuple[int, int], content: bytes) -> None:
+        if address != ADDRESS:
+            return
+        gw = type(self).gateways[-1]
+        gw.replies.pop((ADDRESS, opcode), None)
+        if opcode == hvac.SET:
+            self.commands.append(content.hex())
+            if not self.silent:
+                power, cool, mode_fan, _, heat, auto, fourth, _ = content
+                self.state[0:3] = bytes([power, cool, mode_fan])
+                self.state[5], self.state[7], self.state[8] = heat, auto, fourth
+        if self.silent:
+            return
+        if opcode == hvac.STATUS:
+            gw.replies[(ADDRESS, opcode)] = self.state.hex()
+        elif opcode == hvac.SET:
+            gw.replies[(ADDRESS, opcode)] = "f8" + self.state.hex()
+        elif opcode == hvac.OPTION and content == b"\x46":
+            gw.replies[(ADDRESS, opcode)] = f"46{int(self.stand_alone):02x}f8"
+
+
+@pytest.fixture
+def module(fake_gateway):
+    Module.gateways = fake_gateway.instances
+    return Module(fake_gateway)
+
+
+async def _setup(hass: HomeAssistant, spec: dict = SPEC) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_HOST: "192.168.1.50", CONF_PORT: 6000, CONF_DEVICES: [spec]}
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _call(hass: HomeAssistant, service: str, **data) -> None:
+    await hass.services.async_call("climate", service, {ATTR_ENTITY_ID: ENTITY, **data}, blocking=True)
+    await hass.async_block_till_done()
+
+
+async def _poll(hass: HomeAssistant, freezer) -> None:
+    freezer.tick(timedelta(seconds=31))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+def test_status_frame() -> None:
+    plain = hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex(OFF))
+    assert plain == hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex("f800" + OFF))  # LIVE, asked with [00]
+    assert plain == hvac.decode_status(hvac.SET_REPLY, bytes.fromhex("f8" + OFF))
+    assert plain.room is None  # 127: no sensor
+    assert plain.fields[PanelType.COOL_SETPOINT] == 30
+    assert hvac.encode_set(plain.fields, plain.fourth).hex() == "001e00011e1e1e00"
+    assert hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex("011623011714011516" + "00")).room == 23
+    assert hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex("00160001fb14011516" + "00")).room == -5
+    assert hvac.decode_status(hvac.STATUS_REPLY, b"\xf8") is None
+    assert hvac.decode_status(0xE0EB, bytes.fromhex(OFF)) is None
+    assert hvac.decode_stand_alone(0x2025, bytes.fromhex("4600f8")) is False  # LIVE
+    assert hvac.decode_stand_alone(0x2025, bytes.fromhex("4701f8")) is True  # LIVE
+    assert hvac.decode_stand_alone(0x2025, bytes.fromhex("24f80301")) is None  # LIVE, another option
+
+
+async def test_state_is_known_from_the_start(hass: HomeAssistant, module) -> None:
+    module.state[4] = 23
+    await _setup(hass)
+    state = hass.states.get(ENTITY)
+    assert state.state == STATE_OFF
+    assert state.attributes["current_temperature"] == 23
+    assert state.attributes["temperature"] == 30 and state.attributes["fan_mode"] == "auto"
+    assert state.attributes["stand_alone"] is True
+    assert not ir.async_get(hass).issues
+
+
+async def test_commands_send_the_whole_state(hass: HomeAssistant, module) -> None:
+    module.state[8] = 0x19
+    await _setup(hass)
+    gw = Module.gateways[-1]
+    await _call(hass, "set_hvac_mode", hvac_mode="fan_only")
+    assert module.commands[-1] == "011e20011e1e1900"
+    await _call(hass, "set_fan_mode", fan_mode="medium")
+    assert module.commands[-1] == "011e22011e1e1900"
+    state = hass.states.get(ENTITY)
+    assert state.state == "fan_only" and state.attributes["fan_mode"] == "medium"
+    assert state.attributes["current_temperature"] is None
+    # In automatic mode the module uses its own third setpoint.
+    await _call(hass, "set_temperature", hvac_mode="heat_cool", temperature=24)
+    assert module.commands[-1] == "011e32011e181900"
+    assert hass.states.get(ENTITY).attributes["temperature"] == 24
+    await _call(hass, "set_hvac_mode", hvac_mode="heat")
+    await _call(hass, "set_temperature", temperature=21)
+    assert module.commands[-1] == "011e120115181900"
+    # A wall panel changes the fan: the next command keeps it.
+    gw.push(ADDRESS, 0xE3D9, bytes.fromhex("050300"))
+    await _call(hass, "turn_off")
+    assert module.commands[-1] == "001e130115181900"
+    assert hass.states.get(ENTITY).state == STATE_OFF
+    assert not [t for t in gw.sent if t[0] == "panel"]
+
+
+async def test_unconfirmed_command_raises(hass: HomeAssistant, module) -> None:
+    await _setup(hass)
+    module.silent = True
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "turn_on")
+    assert err.value.translation_key == "no_confirmation"
+    assert len(module.commands) == 3
+    assert hass.states.get(ENTITY).state == STATE_OFF
+
+
+async def test_unavailable_and_back(hass: HomeAssistant, freezer, module) -> None:
+    await _setup(hass)
+    module.silent = True
+    await _poll(hass, freezer)
+    assert hass.states.get(ENTITY).state == STATE_OFF  # one missed poll is not enough
+    await _poll(hass, freezer)
+    assert hass.states.get(ENTITY).state == STATE_UNAVAILABLE
+    module.silent = False
+    await _poll(hass, freezer)
+    assert hass.states.get(ENTITY).state == STATE_OFF
+
+
+async def test_stand_alone_off_is_shown_in_repairs(hass: HomeAssistant, freezer, module) -> None:
+    module.stand_alone = False
+    entry = await _setup(hass)
+    issues = ir.async_get(hass).issues
+    assert [i.translation_key for i in issues.values()] == ["hvac_stand_alone"]
+    assert hass.states.get(ENTITY).attributes["stand_alone"] is False
+    module.stand_alone = True
+    await _poll(hass, freezer)
+    assert not issues
+    module.stand_alone = False
+    await _poll(hass, freezer)
+    assert issues
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert not issues
+
+
+async def test_module_from_a_studio_list_is_recognised(hass: HomeAssistant, module) -> None:
+    """A Studio list has no model: the module is known by the type it answers with."""
+    await _setup(hass, {k: v for k, v in SPEC.items() if k != "model"})
+    assert hass.states.get(ENTITY).state == STATE_OFF
+    await _call(hass, "turn_on")
+    assert module.commands == ["011e00011e1e1e00"]
+
+
+async def test_wall_panel_keeps_panel_commands(hass: HomeAssistant, fake_gateway) -> None:
+    """Another device type that answers the same read is still driven the old way."""
+    fake_gateway.sensor_replies = {(ADDRESS, hvac.STATUS): OFF}
+    await _setup(hass, {k: v for k, v in SPEC.items() if k != "model"})
+    assert hass.states.get(ENTITY).state == STATE_UNKNOWN
+    await _call(hass, "turn_on")
+    assert fake_gateway.instances[-1].sent[-1] == ("panel", 1, 10, 0x03, 1)

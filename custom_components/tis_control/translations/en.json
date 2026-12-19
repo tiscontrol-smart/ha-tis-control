@@ -201,5 +201,11 @@
         "name": "Fault code"
       }
     }
+  },
+  "issues": {
+    "hvac_stand_alone": {
+      "title": "TIS HVAC module {module} does not drive its outputs itself",
+      "description": "The Stand Alone setting of HVAC module {module} is off. The module accepts commands from Home Assistant and reports the new state, but its outputs do not follow: they are left to the wall panel paired with it.\n\nIf Home Assistant should control this air conditioner, turn on **HVAC Stand Alone** for the module in the TIS configuration software. If a wall panel controls it, leave the setting as it is and ignore this message."
+    }
   }
 }

@@ -1,12 +1,13 @@
-"""TIS AC / HVAC control through the panel-control opcodes."""
+"""TIS air-conditioning: HVAC modules through their status frame, wall panels through panel control."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from tis_smartbus import AcMode, FanSpeed, PanelType
+from tis_smartbus import AcMode, FanSpeed, PanelType, TISConnectionError
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
     FAN_AUTO,
     FAN_HIGH,
     FAN_LOW,
@@ -22,10 +23,11 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import TISAnyConfigEntry
-from .const import KIND_CLIMATE
+from .const import DOMAIN, KIND_CLIMATE
 from .entity import TISEntity
 from .vrf.climate import VrfClimate
 from .vrf.hub import VrfHub
@@ -59,10 +61,11 @@ async def async_setup_entry(
 
 
 class TISClimate(TISEntity, ClimateEntity):
-    """State comes from the AC panel broadcasts, which carry one field per telegram.
+    """An HVAC module, or a wall panel that controls an air conditioner.
 
-    Until a field has been heard on the bus it shows as unknown; every command we send updates the
-    field we changed so the card stays in step.
+    An HVAC module is read, confirms each command and reports its room temperature. A wall panel only
+    broadcasts its changes, one field per telegram: until a field has been heard on the bus it shows as
+    unknown, and every command we send updates the field we changed so the card stays in step.
     """
 
     _attr_hvac_modes = [HVACMode.OFF, *MODE_TO_HA.values()]
@@ -104,9 +107,30 @@ class TISClimate(TISEntity, ClimateEntity):
         except ValueError:
             return None
 
+    @property
+    def _is_module(self) -> bool:
+        return self.address in self.hub.hvac_modules
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Whether the module drives its outputs itself; without it they follow a paired wall panel."""
+        if (stand_alone := self.hub.stand_alone.get(self.address)) is None:
+            return None
+        return {"stand_alone": stand_alone}
+
+    def _setpoint_kind(self, mode: HVACMode | None) -> PanelType:
+        if mode == HVACMode.HEAT:
+            return PanelType.HEAT_SETPOINT
+        if mode == HVACMode.HEAT_COOL and self._is_module:
+            return PanelType.AUTO_SETPOINT
+        return PanelType.COOL_SETPOINT
+
     def _setpoint(self) -> float | None:
-        kind = PanelType.HEAT_SETPOINT if self.hvac_mode == HVACMode.HEAT else PanelType.COOL_SETPOINT
-        return self._state.get(kind)
+        return self._state.get(self._setpoint_kind(self.hvac_mode))
+
+    def _room(self) -> float | None:
+        status = self.hub.hvac_status.get(self.address)
+        return status.room if status is not None else None
 
     # Home Assistant 2026.11 renamed the unit and setpoint to native_*; the old names stop working in
     # 2027.11. Use whichever this Home Assistant has, so older installs keep working too.
@@ -117,6 +141,10 @@ class TISClimate(TISEntity, ClimateEntity):
         def native_target_temperature(self) -> float | None:
             return self._setpoint()
 
+        @property
+        def native_current_temperature(self) -> float | None:
+            return self._room()
+
     else:
         _attr_temperature_unit = UnitOfTemperature.CELSIUS
 
@@ -124,33 +152,53 @@ class TISClimate(TISEntity, ClimateEntity):
         def target_temperature(self) -> float | None:
             return self._setpoint()
 
-    def _send(self, kind: PanelType, value: int) -> None:
-        self._command(self.hub.gateway.panel, *self.address, kind, value)
-        self._state[kind] = value
+        @property
+        def current_temperature(self) -> float | None:
+            return self._room()
+
+    async def _async_send(self, changes: dict[PanelType, int]) -> None:
+        if not self._is_module:
+            for kind, value in changes.items():
+                self._command(self.hub.gateway.panel, *self.address, kind, value)
+                self._state[kind] = value
+            self.async_write_ha_state()
+            return
+        try:
+            confirmed = await self.hub.async_set_hvac(self.address, changes)
+        except TISConnectionError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="cannot_send") from err
+        if not confirmed:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="no_confirmation",
+                translation_placeholders={"module": f"{self.address[0]}.{self.address[1]}"},
+            )
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
-            self._send(PanelType.AC_POWER, 0)
+            await self._async_send({PanelType.AC_POWER: 0})
         else:
-            self._send(PanelType.AC_POWER, 1)
-            self._send(PanelType.MODE, HA_TO_MODE[hvac_mode])
-        self.async_write_ha_state()
+            await self._async_send({PanelType.AC_POWER: 1, PanelType.MODE: HA_TO_MODE[hvac_mode]})
 
     async def async_turn_on(self) -> None:
-        self._send(PanelType.AC_POWER, 1)
-        self.async_write_ha_state()
+        await self._async_send({PanelType.AC_POWER: 1})
 
     async def async_turn_off(self) -> None:
-        self._send(PanelType.AC_POWER, 0)
-        self.async_write_ha_state()
+        await self._async_send({PanelType.AC_POWER: 0})
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        self._send(PanelType.FAN_SPEED, HA_TO_FAN[fan_mode])
-        self.async_write_ha_state()
+        await self._async_send({PanelType.FAN_SPEED: HA_TO_FAN[fan_mode]})
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        if (temp := kwargs.get(ATTR_TEMPERATURE)) is None:
-            return
-        kind = PanelType.HEAT_SETPOINT if self.hvac_mode == HVACMode.HEAT else PanelType.COOL_SETPOINT
-        self._send(kind, round(temp))
-        self.async_write_ha_state()
+        """Set the temperature, and the mode too when the call carries one."""
+        changes: dict[PanelType, int] = {}
+        mode = self.hvac_mode
+        if (wanted := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            mode = wanted
+            changes[PanelType.AC_POWER] = int(wanted != HVACMode.OFF)
+            if wanted != HVACMode.OFF:
+                changes[PanelType.MODE] = HA_TO_MODE[wanted]
+        if (temp := kwargs.get(ATTR_TEMPERATURE)) is not None:
+            changes[self._setpoint_kind(mode)] = round(temp)
+        if changes:
+            await self._async_send(changes)

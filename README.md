@@ -89,7 +89,8 @@ you see on your system.
 | Dimmer channels (DIM-…, DMX) | Light with brightness and fade |
 | Relay channels (RLY-…, RCU-…) | Switch (use *Show as → Light* for lighting) |
 | Curtain channels | Cover: open / close / stop |
-| AC / HVAC panels | Climate: power, mode, fan, setpoint |
+| HVAC modules (HVAC6-3A-T) | Climate: power, mode, fan, setpoint, room temperature if the module has a sensor |
+| AC wall panels | Climate: power, mode, fan, setpoint |
 | Scenes | Button |
 | Dry contacts / digital inputs (RCU-…, input modules) | Binary sensor, on when the contact is active |
 | Motion (10-function and TIS-BEE sensors), occupancy (TIS-BEE) | Binary sensor |
@@ -99,7 +100,9 @@ you see on your system.
 ## Known limitations
 
 - Curtain position is not reported by the modules; the cover shows the last command.
-- AC values appear once they have been changed or broadcast on the bus at least once.
+- The values of an AC wall panel appear once they have been changed or broadcast on the bus at least once.
+- An HVAC module only moves its outputs on a command from Home Assistant when its **Stand Alone** setting is
+  on. While it is off, Home Assistant shows a message under **Settings → Repairs**.
 - Security and audio are not supported yet.
 - Sensors and contacts are read every 10 seconds. Models that announce a change by themselves show it at
   once; on the others, a contact closed for less than that can be missed.
