@@ -11,12 +11,13 @@ from tis_smartbus import DiscoveredDevice, lookup
 from custom_components.tis_control import bus_sensors
 from custom_components.tis_control.const import CONF_DEVICES, DOMAIN
 from homeassistant import config_entries
-from homeassistant.const import CONF_HOST, CONF_PORT, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import CONF_HOST, CONF_PORT, STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
 
 MULTI = "0000000000010807"  # LIVE, 10-function sensor
+MOVING, STILL = "0202020000010010", "020202000000000a"  # LIVE, its announcements while someone walked by
 TEMPERATURE = "0016"  # LIVE, same sensor: 22 C
 ROOM = "001a0001171a001a1a00"  # LIVE, BUS-ES-IR climate status: room 23 C
 RCU_INPUTS = "f814" + "0202020102020202020202020202020202020202" + "00" + "01" * 19  # LIVE, RCU 20 inputs
@@ -29,6 +30,7 @@ def _decode(opcode: int, content: str) -> dict:
 
 def test_decode_live_replies() -> None:
     assert _decode(0xDB01, MULTI) == {"input_1": False, "input_2": False, "motion": False}
+    assert _decode(0xDB01, "0000000100013b3c")["motion"] is True  # LIVE, someone walking by
     assert _decode(0xDC01, TEMPERATURE) == {"temperature": 22}
     assert _decode(0xE0ED, ROOM) == {"temperature": 23}
     assert _decode(0xE3E5, "001c") == {"temperature": 28}
@@ -104,7 +106,7 @@ async def test_setup_finds_sensors_and_shows_them(hass: HomeAssistant, sensor_si
     entry = await _configure(hass)
     ids = {d["id"] for d in entry.data[CONF_DEVICES] if "field" in d}
     assert ids == {
-        "4_102_input_1", "4_102_input_2", "4_102_motion", "4_102_temperature", "4_57_temperature",
+        "4_102_input_1", "4_102_input_2", "4_102_motion", "4_102_illuminance", "4_102_temperature", "4_57_temperature",
         *(f"4_200_input_{n}" for n in range(1, 21)),
     }
     temperature = hass.states.get("sensor.office_sensor_temperature")
@@ -150,19 +152,19 @@ async def test_silent_sensor_is_unavailable_after_two_polls(hass: HomeAssistant,
     assert hass.states.get("sensor.office_sensor_temperature").state == "22"
 
 
-async def test_light_level_only_for_a_module_that_announces_it(sensor_site) -> None:
-    gw = sensor_site("192.168.1.50")
-    real = gw.request
-
-    async def request(opcode, subnet, device, *args):
-        if opcode == 0xDB00:
-            gw.push((subnet, device), 0x02CA, bytes.fromhex("0200000000010050"))
-        return await real(opcode, subnet, device, *args)
-
-    assert "illuminance" not in {s["field"] for s in await bus_sensors.async_probe(gw, sensor_site.modules)}
-    gw.request = request
-    assert "illuminance" in {s["field"] for s in await bus_sensors.async_probe(gw, sensor_site.modules)}
-    assert gw.listeners == []
+async def test_light_level_comes_with_motion(hass: HomeAssistant, sensor_site) -> None:
+    await _configure(hass)
+    lux = "sensor.office_sensor_illuminance"
+    assert hass.states.get(lux).state == STATE_UNKNOWN
+    gw = sensor_site.instances[-1]
+    gw.push((4, 102), 0x02CA, bytes.fromhex(MOVING))
+    await hass.async_block_till_done()
+    assert hass.states.get(lux).state == "16"
+    assert hass.states.get("binary_sensor.office_sensor_motion").state == STATE_ON
+    gw.push((4, 102), 0x02CA, bytes.fromhex(STILL))
+    await hass.async_block_till_done()
+    assert hass.states.get(lux).state == "10"
+    assert hass.states.get("binary_sensor.office_sensor_motion").state == STATE_OFF
 
 
 async def test_reconfigure_adds_sensors_to_an_old_entry(hass: HomeAssistant, sensor_site) -> None:
@@ -183,6 +185,6 @@ async def test_reconfigure_adds_sensors_to_an_old_entry(hass: HomeAssistant, sen
         assert result["reason"] == "reconfigure_successful"
         await hass.async_block_till_done()
         devices = entry.data[CONF_DEVICES]
-        assert devices[0] == old[0] and len(devices) == 1 + 25
+        assert devices[0] == old[0] and len(devices) == 1 + 26
         assert {d["module"] for d in devices if d["device"] == 200} == {"My panel"}
     assert hass.states.get("binary_sensor.my_panel_input_1").state == STATE_ON

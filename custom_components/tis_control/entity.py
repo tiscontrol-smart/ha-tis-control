@@ -60,11 +60,12 @@ class TISSensorEntity(TISEntity):
 
     @property
     def value(self) -> int | float | bool | None:
-        return self.hub.sensor_value(self.address, self.spec["read"], self.field)
+        """The last value heard; None until then (a light level only comes with the first motion)."""
+        return self.hub.sensors.get((*self.address, self.field))
 
     @property
     def available(self) -> bool:
-        return self.value is not None
+        return self.hub.sensor_online(self.address, self.spec["read"])
 
 
 class TISChannelEntity(TISEntity):

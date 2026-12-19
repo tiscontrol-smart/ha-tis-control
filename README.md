@@ -105,9 +105,9 @@ you see on your system.
   once; on the others, a contact closed for less than that can be missed.
 - A contact set as normally closed in the module is on when open. Its attributes always show whether the
   contact itself is open or closed.
-- The light level is only added when the sensor announces it during setup.
-- Sensor support is new: the contact, motion, occupancy, humidity and light layouts come from the TIS
-  documentation and app. Please report what you see on your system.
+- The light level arrives together with a change of motion, so it stays unknown until someone first walks by.
+- Sensor support is new: the occupancy and humidity layouts come from the TIS documentation and app and
+  have not been checked on a module yet. Please report what you see on your system.
 - VRF: the auto, sleep and other special modes some brands have are shown but cannot be set (the
   gateway's Modbus table has no value for them). Units added to the VRF later need the line to be
   deleted and added again. Over the TIS bus, automatic mode and automatic fan are not offered yet.

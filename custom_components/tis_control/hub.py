@@ -154,11 +154,9 @@ class TISHub:
         """Read every output module to learn which ones answer."""
         await asyncio.gather(*(self._async_check(address) for address in sorted(self._poll_targets)))
 
-    def sensor_value(self, address: Address, read: str, field: str) -> int | float | bool | None:
-        """Return a sensor's last value, or None when it is not known or the module went silent."""
-        if self._sensor_misses.get((address, read), 0) >= MISSES_BEFORE_UNAVAILABLE:
-            return None
-        return self.sensors.get((*address, field))
+    def sensor_online(self, address: Address, read: str) -> bool:
+        """Return whether this read has been answered and the module has not gone silent since."""
+        return self._sensor_misses.get((address, read), MISSES_BEFORE_UNAVAILABLE) < MISSES_BEFORE_UNAVAILABLE
 
     @callback
     def _start_sensor_scan(self, _now: datetime | None = None) -> None:
@@ -177,7 +175,7 @@ class TISHub:
         key = (address, read)
         async with self._read_slots:
             answered = await bus_sensors.async_read(self.gateway, address, read) is not None
-        before = self._sensor_misses.get(key, 0)
+        before = self._sensor_misses.get(key, MISSES_BEFORE_UNAVAILABLE)
         self._sensor_misses[key] = 0 if answered else before + 1
         gone = self._sensor_misses[key] >= MISSES_BEFORE_UNAVAILABLE
         if gone != (before >= MISSES_BEFORE_UNAVAILABLE):

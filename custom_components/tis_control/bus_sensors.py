@@ -16,7 +16,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from tis_smartbus import Category, DiscoveredDevice, Telegram, TISGateway
+from tis_smartbus import Category, DiscoveredDevice, TISGateway
 from tis_smartbus.device_types import DeviceType
 
 from .const import KIND_BINARY_SENSOR, KIND_SENSOR, MAX_PARALLEL_READS, READ_ATTEMPTS
@@ -143,12 +143,6 @@ async def async_read(gateway: TISGateway, address: tuple[int, int], name: str) -
 async def async_probe(gateway: TISGateway, modules: Iterable[DiscoveredDevice]) -> list[dict[str, Any]]:
     """Ask each module for its sensors and contacts (read-only) and describe what answered."""
     slots = asyncio.Semaphore(MAX_PARALLEL_READS)
-    # The light level cannot be asked for: only modules heard announcing one get that sensor.
-    with_lux: set[tuple[int, int]] = set()
-
-    def listen(tel: Telegram) -> None:
-        if tel.opcode == AUTO_MULTI:
-            with_lux.add(tel.source)
 
     async def probe(module: DiscoveredDevice) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
@@ -162,15 +156,12 @@ async def async_probe(gateway: TISGateway, modules: Iterable[DiscoveredDevice]) 
                     continue
                 answered.add(name)
                 found += [_spec(module, name, field) for field in fields if not field.endswith("_nc")]
-                if name == "multi" and module.address in with_lux:
+                if name == "multi":
+                    # Cannot be asked for: the sensor announces it together with each change of motion.
                     found.append(_spec(module, name, "illuminance"))
         return found
 
-    remove = gateway.add_listener(listen)
-    try:
-        results = await asyncio.gather(*(probe(module) for module in modules))
-    finally:
-        remove()
+    results = await asyncio.gather(*(probe(module) for module in modules))
     return [spec for specs in results for spec in specs]
 
 
