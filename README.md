@@ -89,7 +89,7 @@ you see on your system.
 | Dimmer channels (DIM-…, DMX) | Light with brightness and fade |
 | Relay channels (RLY-…, RCU-…) | Switch (use *Show as → Light* for lighting) |
 | Curtain channels | Cover: open / close / stop |
-| HVAC modules (HVAC6-3A-T) | Climate: power, mode, fan, setpoint; what it is doing now (cooling, heating, fan, idle) while **Stand Alone** is on; room temperature if the module has a sensor |
+| HVAC modules (HVAC6-3A-T) | Climate: power, mode, fan, setpoint; what it is doing now (cooling, heating, fan, idle) while **Stand Alone** is on; room temperature if the module has a sensor. A module set to °C or °F is shown in the unit you use |
 | AC wall panels | Climate: power, mode, fan, setpoint |
 | Scenes | Button |
 | Dry contacts / digital inputs (RCU-…, input modules) | Binary sensor, on when the contact is active |

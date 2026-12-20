@@ -93,6 +93,7 @@ class TISHub:
         } - self._poll_targets
         self.hvac_status: dict[Address, hvac.Status] = {}
         self.stand_alone: dict[Address, bool] = {}
+        self.fahrenheit: dict[Address, bool] = {}
         self._hvac_locks: dict[Address, asyncio.Lock] = defaultdict(asyncio.Lock)
         # Timers of the reads that follow a command, to learn what the module made of it.
         self._hvac_settle: dict[Address, CALLBACK_TYPE] = {}
@@ -252,11 +253,15 @@ class TISHub:
             await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0)
 
     async def _async_read_hvac(self, address: Address) -> bool:
-        """Read an HVAC module's state and its Stand Alone setting. _on_telegram stores both."""
+        """Read an HVAC module's state, Stand Alone setting and unit. _on_telegram stores them."""
         reply = await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0)
         if reply is None:
             return False
         await self.gateway.request(hvac.OPTION, *address, hvac.STAND_ALONE_READ, hvac.OPTION_REPLY, 1.0)
+        # Until the unit is known a lost reply would show °F as °C, so then it is asked again.
+        for _ in range(1 if address in self.fahrenheit else READ_ATTEMPTS):
+            if await self.gateway.request(hvac.UNIT, *address, b"", hvac.UNIT_REPLY, 1.0) is not None:
+                break
         return True
 
     @callback
@@ -325,6 +330,14 @@ class TISHub:
             self.hvac_status[address] = status
             self.panels[address].update(status.fields)
             if status.demand is None:
+                self._read_hvac_soon(address)
+            changed = True
+        fahrenheit = hvac.decode_fahrenheit(tel.opcode, tel.content)
+        if fahrenheit is not None and fahrenheit != (known := self.fahrenheit.get(address)):
+            self.fahrenheit[address] = fahrenheit
+            if known is not None:
+                # The module has reset its setpoints: forget the old ones, a command would send them back.
+                self.hvac_status.pop(address, None)
                 self._read_hvac_soon(address)
             changed = True
         stand_alone = hvac.decode_stand_alone(tel.opcode, tel.content)

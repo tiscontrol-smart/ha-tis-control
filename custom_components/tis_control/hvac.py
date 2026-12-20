@@ -18,12 +18,17 @@ SET, SET_REPLY = 0xE0EE, 0xE0EF
 # do not move: it leaves them to a paired wall panel.
 OPTION, OPTION_REPLY = 0x2024, 0x2025
 STAND_ALONE_READ = b"\x46"
+# The unit of every temperature in the status frame. Only read: changing it resets the module's setpoints.
+UNIT, UNIT_REPLY = 0xE120, 0xE121
+UNIT_SET_REPLY = 0xE123
 _STAND_ALONE_REPLIES = (0x46, 0x47)
 
 _OK = 0xF8
 _SIZE = 10
-# Outside this the module has no temperature sensor (it answers 127).
-_ROOM_RANGE = range(-40, 61)
+# What the module answers without a temperature sensor, and what a room can be in each unit.
+_NO_SENSOR = 127
+_ROOM_CELSIUS = range(-40, 61)
+_ROOM_FAHRENHEIT = range(-40, 127)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +37,7 @@ class Status:
 
     fields: dict[PanelType, int]
     fourth: int  # a setpoint no control changes; sent back as read
-    room: int | None
+    room: int  # as sent, see room_temperature
     demand: int | None  # what the module calls for now, as (mode << 4 | fan speed); None when not told
 
 
@@ -57,9 +62,15 @@ def decode_status(opcode: int, content: bytes) -> Status | None:
             PanelType.AUTO_SETPOINT: body[7],
         },
         fourth=body[8],
-        room=room if room in _ROOM_RANGE else None,
+        room=room,
         demand=body[6] if opcode == STATUS_REPLY else None,
     )
+
+
+def room_temperature(status: Status, fahrenheit: bool) -> int | None:
+    """The room temperature in the module's own unit, None when it has no sensor."""
+    valid = _ROOM_FAHRENHEIT if fahrenheit else _ROOM_CELSIUS
+    return status.room if status.room != _NO_SENSOR and status.room in valid else None
 
 
 def encode_set(fields: dict[PanelType, int], fourth: int) -> bytes:
@@ -80,6 +91,15 @@ def encode_set(fields: dict[PanelType, int], fourth: int) -> bytes:
 
 def accepted(content: bytes) -> bool:
     return content[:1] == bytes([_OK])
+
+
+def decode_fahrenheit(opcode: int, content: bytes) -> bool | None:
+    """Whether the module works in °F: [0 or 1] when asked, [F8, 0 or 1] when a tool has just set it."""
+    if opcode == UNIT_SET_REPLY and len(content) == 2 and content[0] == _OK:
+        content = content[1:]
+    elif opcode != UNIT_REPLY:
+        return None
+    return content == b"\x01" if content in (b"\x00", b"\x01") else None
 
 
 def decode_stand_alone(opcode: int, content: bytes) -> bool | None:

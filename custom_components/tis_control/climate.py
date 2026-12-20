@@ -27,7 +27,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import TISAnyConfigEntry
+from . import TISAnyConfigEntry, hvac
 from .const import DOMAIN, KIND_CLIMATE
 from .entity import TISEntity
 from .vrf.climate import VrfClimate
@@ -82,8 +82,28 @@ class TISClimate(TISEntity, ClimateEntity):
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
-        self._attr_min_temp = self.spec.get("minTemp", 16)
-        self._attr_max_temp = self.spec.get("maxTemp", 30)
+        self._min_celsius = self.spec.get("minTemp", 16)
+        self._max_celsius = self.spec.get("maxTemp", 30)
+
+    @property
+    def _fahrenheit(self) -> bool:
+        return self.hub.fahrenheit.get(self.address, False)
+
+    @property
+    def _unit(self) -> UnitOfTemperature:
+        """The unit the module counts in; Home Assistant converts to the one the user reads."""
+        return UnitOfTemperature.FAHRENHEIT if self._fahrenheit else UnitOfTemperature.CELSIUS
+
+    def _limit(self, celsius: float) -> float:
+        return round(celsius * 9 / 5 + 32) if self._fahrenheit else celsius
+
+    @property
+    def min_temp(self) -> float:
+        return self._limit(self._min_celsius)
+
+    @property
+    def max_temp(self) -> float:
+        return self._limit(self._max_celsius)
 
     @property
     def _state(self) -> dict[PanelType, int]:
@@ -149,12 +169,14 @@ class TISClimate(TISEntity, ClimateEntity):
 
     def _room(self) -> float | None:
         status = self.hub.hvac_status.get(self.address)
-        return status.room if status is not None else None
+        return None if status is None else hvac.room_temperature(status, self._fahrenheit)
 
     # Home Assistant 2026.11 renamed the unit and setpoint to native_*; the old names stop working in
     # 2027.11. Use whichever this Home Assistant has, so older installs keep working too.
     if NATIVE_UNITS:
-        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+        @property
+        def native_temperature_unit(self) -> str:
+            return self._unit
 
         @property
         def native_target_temperature(self) -> float | None:
@@ -165,7 +187,9 @@ class TISClimate(TISEntity, ClimateEntity):
             return self._room()
 
     else:
-        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+        @property
+        def temperature_unit(self) -> str:
+            return self._unit
 
         @property
         def target_temperature(self) -> float | None:

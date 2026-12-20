@@ -13,12 +13,14 @@ from homeassistant.const import ATTR_ENTITY_ID, CONF_HOST, CONF_PORT, STATE_OFF,
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.tis_control import hvac
 from custom_components.tis_control.const import CONF_DEVICES, DOMAIN
 
 ADDRESS = (1, 10)
 OFF = "001e00017f1e011e1e00"  # LIVE: off, cool, fan auto, no room sensor, setpoints 30
+FAHRENHEIT = "002e2201422e222e2e00"  # LIVE, just after the module was set to degF: room 66, setpoints 46
 ENTITY = "climate.plant_ac"
 SPEC = {"id": "ac", "name": "AC", "module": "Plant", "model": hvac.MODEL, "type": "climate", "subnet": 1, "device": 10}
 
@@ -33,6 +35,7 @@ class Module:
         self.commands: list[str] = []
         self.demand = None  # what it calls for after the next command
         self.silent = False
+        self.unit = 0
         gateway_class.sensor_types = {ADDRESS: hvac.DEVICE_TYPE}
         gateway_class.request_hook = self.on_request
 
@@ -55,6 +58,8 @@ class Module:
             gw.replies[(ADDRESS, opcode)] = "f8" + self.state.hex()
             if self.demand is not None:  # LIVE: the reply to a command still has the demand from before it
                 self.state[6] = self.demand
+        elif opcode == hvac.UNIT and self.unit is not None:
+            gw.replies[(ADDRESS, opcode)] = f"{self.unit:02x}"
         elif opcode == hvac.OPTION and content == b"\x46":
             gw.replies[(ADDRESS, opcode)] = f"46{int(self.stand_alone):02x}f8"
 
@@ -91,7 +96,7 @@ def test_status_frame() -> None:
     assert plain == hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex("f800" + OFF))  # LIVE, asked with [00]
     assert plain.demand == 0x01
     assert replace(plain, demand=None) == hvac.decode_status(hvac.SET_REPLY, bytes.fromhex("f8" + OFF))
-    assert plain.room is None  # 127: no sensor
+    assert hvac.room_temperature(plain, False) is None and hvac.room_temperature(plain, True) is None  # 127: no sensor
     assert plain.fields[PanelType.COOL_SETPOINT] == 30
     assert hvac.encode_set(plain.fields, plain.fourth).hex() == "001e00011e1e1e00"
     assert hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex("011623011714011516" + "00")).room == 23
@@ -196,6 +201,76 @@ async def test_reads_after_a_command_are_one_and_stop_with_the_entry(hass: HomeA
     async_fire_time_changed(hass)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert len(gw.requests) == before
+
+
+def test_unit_frames() -> None:
+    assert hvac.decode_fahrenheit(hvac.UNIT_REPLY, b"\x00") is False  # LIVE
+    assert hvac.decode_fahrenheit(hvac.UNIT_REPLY, b"\x01") is True  # LIVE
+    assert hvac.decode_fahrenheit(hvac.UNIT_SET_REPLY, b"\xf8\x01") is True  # LIVE
+    assert hvac.decode_fahrenheit(hvac.UNIT_SET_REPLY, b"\x01") is None
+    assert hvac.decode_fahrenheit(hvac.UNIT_REPLY, b"\x02") is None
+    assert hvac.decode_fahrenheit(hvac.UNIT_REPLY, b"") is None
+    assert hvac.decode_fahrenheit(hvac.STATUS_REPLY, b"\x01") is None
+    in_f = hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex(FAHRENHEIT))
+    assert hvac.room_temperature(in_f, True) == 66
+    assert hvac.room_temperature(in_f, False) is None
+
+
+async def test_module_in_fahrenheit_for_a_user_in_fahrenheit(hass: HomeAssistant, module) -> None:
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    module.unit, module.state = 1, bytearray.fromhex(FAHRENHEIT)
+    await _setup(hass)
+    a = hass.states.get(ENTITY).attributes
+    assert (a["current_temperature"], a["temperature"], a["min_temp"], a["max_temp"]) == (66, 46, 61, 86)
+    await _call(hass, "set_temperature", hvac_mode="cool", temperature=72)
+    assert module.commands[-1] == "014802012e2e2e00"  # the number goes out as it is, the rest as read
+    assert hass.states.get(ENTITY).attributes["temperature"] == 72
+
+
+async def test_module_in_fahrenheit_for_a_user_in_celsius(hass: HomeAssistant, module) -> None:
+    module.unit, module.state = 1, bytearray.fromhex(FAHRENHEIT)
+    await _setup(hass)
+    a = hass.states.get(ENTITY).attributes
+    assert a["current_temperature"] == pytest.approx(18.9) and a["temperature"] == pytest.approx(7.8)
+    assert a["min_temp"] == pytest.approx(16.1) and a["max_temp"] == 30
+    await _call(hass, "set_temperature", hvac_mode="heat", temperature=22)
+    assert module.commands[-1] == "012e1201482e2e00"  # 22 degC is 71.6 degF
+    assert hass.states.get(ENTITY).attributes["temperature"] == pytest.approx(22.2)
+
+
+async def test_module_in_celsius_for_a_user_in_fahrenheit(hass: HomeAssistant, module) -> None:
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    module.state[4] = 20
+    await _setup(hass)
+    a = hass.states.get(ENTITY).attributes
+    assert (a["current_temperature"], a["temperature"], a["max_temp"]) == (68, 86, 86)
+    await _call(hass, "set_temperature", hvac_mode="cool", temperature=72)
+    assert module.commands[-1] == "011600011e1e1e00"
+
+
+async def test_unit_changed_by_the_installer(hass: HomeAssistant, freezer, module) -> None:
+    """The module resets its setpoints: show the new ones, and never send the old ones back."""
+    await _setup(hass)
+    assert hass.states.get(ENTITY).attributes["temperature"] == 30
+    module.unit, module.state = 1, bytearray.fromhex(FAHRENHEIT)
+    Module.gateways[-1].push(ADDRESS, hvac.UNIT_SET_REPLY, b"\xf8\x01")
+    await _call(hass, "set_fan_mode", fan_mode="low")  # at once, before the module was read again
+    assert module.commands[-1] == "002e23012e2e2e00"
+    # The same found by a poll, when the tool's change was not heard.
+    module.unit, module.state = 0, bytearray.fromhex(OFF)
+    await _poll(hass, freezer)
+    freezer.tick(timedelta(seconds=4))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(ENTITY).attributes["temperature"] == 30
+    assert hass.states.get(ENTITY).attributes["max_temp"] == 30
+
+
+async def test_module_that_does_not_tell_its_unit_is_in_celsius(hass: HomeAssistant, module) -> None:
+    module.unit = None
+    module.state[4] = 21
+    await _setup(hass)
+    assert hass.states.get(ENTITY).attributes["current_temperature"] == 21
 
 
 async def test_unconfirmed_command_raises(hass: HomeAssistant, module) -> None:
