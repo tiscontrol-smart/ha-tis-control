@@ -94,6 +94,7 @@ class TISHub:
         self.hvac_status: dict[Address, hvac.Status] = {}
         self.stand_alone: dict[Address, bool] = {}
         self.fahrenheit: dict[Address, bool] = {}
+        self.hvac_limits: dict[Address, dict[PanelType, tuple[int, int]]] = {}
         self._hvac_locks: dict[Address, asyncio.Lock] = defaultdict(asyncio.Lock)
         # Timers of the reads that follow a command, to learn what the module made of it.
         self._hvac_settle: dict[Address, CALLBACK_TYPE] = {}
@@ -253,16 +254,30 @@ class TISHub:
             await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0)
 
     async def _async_read_hvac(self, address: Address) -> bool:
-        """Read an HVAC module's state, Stand Alone setting and unit. _on_telegram stores them."""
-        reply = await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0)
-        if reply is None:
+        """Read an HVAC module's state, Stand Alone setting, unit and limits. _on_telegram stores them."""
+        unit_first = address not in self.fahrenheit  # so that no number is shown in the wrong unit
+        if unit_first:
+            await self._async_read_hvac_unit(address)
+        if await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0) is None:
             return False
         await self.gateway.request(hvac.OPTION, *address, hvac.STAND_ALONE_READ, hvac.OPTION_REPLY, 1.0)
-        # Until the unit is known a lost reply would show °F as °C, so then it is asked again.
-        for _ in range(1 if address in self.fahrenheit else READ_ATTEMPTS):
-            if await self.gateway.request(hvac.UNIT, *address, b"", hvac.UNIT_REPLY, 1.0) is not None:
-                break
-        return True
+        if not unit_first or address not in self.fahrenheit:
+            await self._async_read_hvac_unit(address)
+        if address not in self.hvac_status:  # the unit turned out to have changed
+            await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0)
+        await self.gateway.request(hvac.LIMITS, *address, hvac.LIMITS_READ, hvac.LIMITS_REPLY, 1.0)
+        return address in self.hvac_status
+
+    async def _async_read_hvac_unit(self, address: Address) -> None:
+        await self.gateway.request(hvac.UNIT, *address, b"", hvac.UNIT_REPLY, 1.0)
+
+    @callback
+    def _forget_hvac_temperatures(self, address: Address) -> None:
+        """The module has reset its setpoints: do not show the old ones, nor send them back with a command."""
+        self.hvac_status.pop(address, None)
+        self.hvac_limits.pop(address, None)
+        for kind in hvac.SETPOINTS:
+            self.panels[address].pop(kind, None)
 
     @callback
     def _read_hvac_soon(self, address: Address) -> None:
@@ -336,9 +351,17 @@ class TISHub:
         if fahrenheit is not None and fahrenheit != (known := self.fahrenheit.get(address)):
             self.fahrenheit[address] = fahrenheit
             if known is not None:
-                # The module has reset its setpoints: forget the old ones, a command would send them back.
-                self.hvac_status.pop(address, None)
+                self._forget_hvac_temperatures(address)
                 self._read_hvac_soon(address)
+            changed = True
+        if tel.opcode == hvac.UNIT_SET_REPLY:  # a tool has written the setting; the reply has no unit
+            self.fahrenheit.pop(address, None)
+            self._forget_hvac_temperatures(address)
+            self._read_hvac_soon(address)
+            changed = True
+        limits = hvac.decode_limits(tel.opcode, tel.content)
+        if limits and limits != self.hvac_limits.get(address):
+            self.hvac_limits[address] = limits
             changed = True
         stand_alone = hvac.decode_stand_alone(tel.opcode, tel.content)
         if stand_alone is not None and stand_alone != self.stand_alone.get(address):
@@ -375,7 +398,12 @@ class TISHub:
                 changed = True
         if tel.opcode == OpCode.PANEL_CONTROL_REPLY:
             field = cmd.decode_panel(tel.content)
-            if field is not None:
+            if field is not None and address in self.hvac_modules and field[0] in hvac.SETPOINTS:
+                # An HVAC module reports the setpoint of the mode it is in as the cooling one, whatever the
+                # mode. Stored as that, the next command would write it into the module. Read them instead.
+                if address not in self._hvac_settle:
+                    self._read_hvac_soon(address)
+            elif field is not None:
                 self.panels[address][field[0]] = field[1]
                 changed = True
         if not changed:

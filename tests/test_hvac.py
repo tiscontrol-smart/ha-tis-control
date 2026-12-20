@@ -11,7 +11,7 @@ from tis_smartbus import PanelType
 
 from homeassistant.const import ATTR_ENTITY_ID, CONF_HOST, CONF_PORT, STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
@@ -36,6 +36,7 @@ class Module:
         self.demand = None  # what it calls for after the next command
         self.silent = False
         self.unit = 0
+        self.limits = "003c" * 4  # LIVE, degC; as bytes: 0 to 60
         gateway_class.sensor_types = {ADDRESS: hvac.DEVICE_TYPE}
         gateway_class.request_hook = self.on_request
 
@@ -46,6 +47,9 @@ class Module:
         gw.replies.pop((ADDRESS, opcode), None)
         if opcode == hvac.SET:
             self.commands.append(content.hex())
+            low, high = bytes.fromhex(self.limits)[:2]
+            if any(not low <= content[i] <= high for i in (1, 4, 5)):
+                return  # LIVE: no answer at all, and nothing changes
             if not self.silent:
                 power, cool, mode_fan, _, heat, auto, fourth, _ = content
                 self.state[0:3] = bytes([power, cool, mode_fan])
@@ -59,7 +63,9 @@ class Module:
             if self.demand is not None:  # LIVE: the reply to a command still has the demand from before it
                 self.state[6] = self.demand
         elif opcode == hvac.UNIT and self.unit is not None:
-            gw.replies[(ADDRESS, opcode)] = f"{self.unit:02x}"
+            gw.replies[(ADDRESS, opcode)] = f"00ffff0a{self.unit:02x}"
+        elif opcode == hvac.LIMITS and content == hvac.LIMITS_READ:
+            gw.replies[(ADDRESS, opcode)] = "f800" + self.limits
         elif opcode == hvac.OPTION and content == b"\x46":
             gw.replies[(ADDRESS, opcode)] = f"46{int(self.stand_alone):02x}f8"
 
@@ -204,13 +210,15 @@ async def test_reads_after_a_command_are_one_and_stop_with_the_entry(hass: HomeA
 
 
 def test_unit_frames() -> None:
-    assert hvac.decode_fahrenheit(hvac.UNIT_REPLY, b"\x00") is False  # LIVE
-    assert hvac.decode_fahrenheit(hvac.UNIT_REPLY, b"\x01") is True  # LIVE
-    assert hvac.decode_fahrenheit(hvac.UNIT_SET_REPLY, b"\xf8\x01") is True  # LIVE
-    assert hvac.decode_fahrenheit(hvac.UNIT_SET_REPLY, b"\x01") is None
-    assert hvac.decode_fahrenheit(hvac.UNIT_REPLY, b"\x02") is None
-    assert hvac.decode_fahrenheit(hvac.UNIT_REPLY, b"") is None
-    assert hvac.decode_fahrenheit(hvac.STATUS_REPLY, b"\x01") is None
+    def unit(opcode: int, content: str) -> bool | None:
+        return hvac.decode_fahrenheit(opcode, bytes.fromhex(content))
+
+    assert unit(hvac.UNIT_REPLY, "00ffff0a00") is False  # LIVE
+    assert unit(hvac.UNIT_REPLY, "00ffff0a01") is True  # LIVE
+    assert unit(hvac.UNIT_REPLY, "00ffff0a02") is None
+    assert unit(hvac.UNIT_REPLY, "") is None
+    assert unit(hvac.UNIT_SET_REPLY, "f8") is None
+    assert unit(0xE121, "01") is None  # LIVE: the numbers stayed in degC with this one on
     in_f = hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex(FAHRENHEIT))
     assert hvac.room_temperature(in_f, True) == 66
     assert hvac.room_temperature(in_f, False) is None
@@ -218,7 +226,7 @@ def test_unit_frames() -> None:
 
 async def test_module_in_fahrenheit_for_a_user_in_fahrenheit(hass: HomeAssistant, module) -> None:
     hass.config.units = US_CUSTOMARY_SYSTEM
-    module.unit, module.state = 1, bytearray.fromhex(FAHRENHEIT)
+    module.unit, module.state, module.limits = 1, bytearray.fromhex(FAHRENHEIT), "2064" * 4
     await _setup(hass)
     a = hass.states.get(ENTITY).attributes
     assert (a["current_temperature"], a["temperature"], a["min_temp"], a["max_temp"]) == (66, 46, 61, 86)
@@ -228,7 +236,7 @@ async def test_module_in_fahrenheit_for_a_user_in_fahrenheit(hass: HomeAssistant
 
 
 async def test_module_in_fahrenheit_for_a_user_in_celsius(hass: HomeAssistant, module) -> None:
-    module.unit, module.state = 1, bytearray.fromhex(FAHRENHEIT)
+    module.unit, module.state, module.limits = 1, bytearray.fromhex(FAHRENHEIT), "2064" * 4
     await _setup(hass)
     a = hass.states.get(ENTITY).attributes
     assert a["current_temperature"] == pytest.approx(18.9) and a["temperature"] == pytest.approx(7.8)
@@ -253,17 +261,71 @@ async def test_unit_changed_by_the_installer(hass: HomeAssistant, freezer, modul
     await _setup(hass)
     assert hass.states.get(ENTITY).attributes["temperature"] == 30
     module.unit, module.state = 1, bytearray.fromhex(FAHRENHEIT)
-    Module.gateways[-1].push(ADDRESS, hvac.UNIT_SET_REPLY, b"\xf8\x01")
+    Module.gateways[-1].push(ADDRESS, hvac.UNIT_SET_REPLY, b"\xf8")
+    await hass.async_block_till_done()
+    a = hass.states.get(ENTITY).attributes
+    assert a["temperature"] is None and a["current_temperature"] is None
     await _call(hass, "set_fan_mode", fan_mode="low")  # at once, before the module was read again
     assert module.commands[-1] == "002e23012e2e2e00"
-    # The same found by a poll, when the tool's change was not heard.
-    module.unit, module.state = 0, bytearray.fromhex(OFF)
+    assert hass.states.get(ENTITY).attributes["current_temperature"] == pytest.approx(18.9)
+
+
+async def test_unit_changed_without_being_heard(hass: HomeAssistant, freezer, module) -> None:
+    await _setup(hass)
+    module.unit, module.state = 1, bytearray.fromhex(FAHRENHEIT)
     await _poll(hass, freezer)
+    a = hass.states.get(ENTITY).attributes
+    assert a["temperature"] == pytest.approx(7.8) and a["current_temperature"] == pytest.approx(18.9)
+    await _call(hass, "set_fan_mode", fan_mode="low")
+    assert module.commands[-1] == "002e23012e2e2e00"
+
+
+def test_limits_frames() -> None:
+    limits = hvac.decode_limits(hvac.LIMITS_REPLY, bytes.fromhex("f800203c203c203c203c"))  # LIVE, degF
+    assert limits == dict.fromkeys(hvac.SETPOINTS, (32, 60))
+    assert hvac.decode_limits(hvac.LIMITS_REPLY, bytes.fromhex("f800")) == {}
+    assert hvac.decode_limits(hvac.LIMITS_REPLY, bytes.fromhex("f8003c20" + "203c" * 3)).keys() == set(hvac.SETPOINTS[1:])
+    assert hvac.decode_limits(hvac.STATUS_REPLY, bytes.fromhex("f800203c203c203c203c")) == {}
+
+
+async def test_only_setpoints_the_module_accepts_are_offered(hass: HomeAssistant, freezer, module) -> None:
+    """LIVE: just set to degF the module takes 32 to 60 only, below the usual limits, and ignores the rest."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    module.unit, module.state, module.limits = 1, bytearray.fromhex(FAHRENHEIT), "203c" * 4
+    await _setup(hass)
+    a = hass.states.get(ENTITY).attributes
+    assert (a["min_temp"], a["max_temp"]) == (32, 60)
+    with pytest.raises(ServiceValidationError):
+        await _call(hass, "set_temperature", temperature=72)
+    assert module.commands == []
+    await _call(hass, "set_temperature", temperature=60)
+    assert hass.states.get(ENTITY).attributes["temperature"] == 60
+    # The installer opens the limits with the TIS software: found by the next poll.
+    module.limits = "2050" * 4
+    await _poll(hass, freezer)
+    a = hass.states.get(ENTITY).attributes
+    assert (a["min_temp"], a["max_temp"]) == (61, 80)
+
+
+async def test_heating_setpoint_is_not_taken_for_the_cooling_one(hass: HomeAssistant, freezer, module) -> None:
+    """LIVE: after a new heating setpoint the module reports it in the field of the cooling one."""
+    await _setup(hass)
+    await _call(hass, "set_temperature", hvac_mode="heat", temperature=22)
+    for report in ("19041600", "04160000"):
+        Module.gateways[-1].push(ADDRESS, 0xE3D9, bytes.fromhex(report))
+    await _call(hass, "set_hvac_mode", hvac_mode="cool")
+    assert module.commands[-1] == "011e0001161e1e00"  # cooling is still 30
+    assert hass.states.get(ENTITY).attributes["temperature"] == 30
+
+
+async def test_setpoint_changed_at_a_wall_panel_is_read(hass: HomeAssistant, freezer, module) -> None:
+    await _setup(hass)
+    module.state[0], module.state[1] = 1, 24
+    Module.gateways[-1].push(ADDRESS, 0xE3D9, bytes.fromhex("04180000"))
     freezer.tick(timedelta(seconds=4))
     async_fire_time_changed(hass)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert hass.states.get(ENTITY).attributes["temperature"] == 30
-    assert hass.states.get(ENTITY).attributes["max_temp"] == 30
+    assert hass.states.get(ENTITY).attributes["temperature"] == 24
 
 
 async def test_module_that_does_not_tell_its_unit_is_in_celsius(hass: HomeAssistant, module) -> None:

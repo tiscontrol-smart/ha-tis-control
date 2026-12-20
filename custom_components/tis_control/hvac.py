@@ -18,9 +18,16 @@ SET, SET_REPLY = 0xE0EE, 0xE0EF
 # do not move: it leaves them to a paired wall panel.
 OPTION, OPTION_REPLY = 0x2024, 0x2025
 STAND_ALONE_READ = b"\x46"
-# The unit of every temperature in the status frame. Only read: changing it resets the module's setpoints.
-UNIT, UNIT_REPLY = 0xE120, 0xE121
-UNIT_SET_REPLY = 0xE123
+# The module's temperature broadcast setting, whose last byte is the unit of every temperature in the status
+# frame. (E120 also tells a unit, but on a real module the numbers did not follow it.) Only read: changing the
+# unit resets the module's setpoints.
+UNIT, UNIT_REPLY = 0xE0F8, 0xE0F9
+UNIT_SET_REPLY = 0xE0FB
+# The lowest and highest setpoint of each mode, in the module's unit. It does not answer a command with a
+# setpoint outside them.
+LIMITS, LIMITS_REPLY = 0x1900, 0x1901
+LIMITS_READ = b"\x00"
+SETPOINTS = (PanelType.COOL_SETPOINT, PanelType.HEAT_SETPOINT, PanelType.AUTO_SETPOINT)
 _STAND_ALONE_REPLIES = (0x46, 0x47)
 
 _OK = 0xF8
@@ -94,12 +101,18 @@ def accepted(content: bytes) -> bool:
 
 
 def decode_fahrenheit(opcode: int, content: bytes) -> bool | None:
-    """Whether the module works in °F: [0 or 1] when asked, [F8, 0 or 1] when a tool has just set it."""
-    if opcode == UNIT_SET_REPLY and len(content) == 2 and content[0] == _OK:
-        content = content[1:]
-    elif opcode != UNIT_REPLY:
+    """Whether the module counts in °F: [broadcast on, subnet, device, seconds, 0 or 1]."""
+    if opcode != UNIT_REPLY or len(content) != 5 or content[4] not in (0, 1):
         return None
-    return content == b"\x01" if content in (b"\x00", b"\x01") else None
+    return content[4] == 1
+
+
+def decode_limits(opcode: int, content: bytes) -> dict[PanelType, tuple[int, int]]:
+    """[F8, 00, then low and high for cool, heat, auto and the fourth setpoint]; empty for anything else."""
+    if opcode != LIMITS_REPLY or len(content) != 10 or content[0] != _OK or content[1] != 0:
+        return {}
+    pairs = zip(SETPOINTS, content[2::2], content[3::2], strict=False)
+    return {kind: (low, high) for kind, low, high in pairs if low < high}
 
 
 def decode_stand_alone(opcode: int, content: bytes) -> bool | None:

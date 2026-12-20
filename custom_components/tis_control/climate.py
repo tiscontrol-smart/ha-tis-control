@@ -94,16 +94,24 @@ class TISClimate(TISEntity, ClimateEntity):
         """The unit the module counts in; Home Assistant converts to the one the user reads."""
         return UnitOfTemperature.FAHRENHEIT if self._fahrenheit else UnitOfTemperature.CELSIUS
 
-    def _limit(self, celsius: float) -> float:
-        return round(celsius * 9 / 5 + 32) if self._fahrenheit else celsius
+    def _limits(self) -> tuple[float, float]:
+        """The usual limits, narrowed to what the module accepts: it ignores a setpoint outside its own."""
+        low, high = self._min_celsius, self._max_celsius
+        if self._fahrenheit:
+            low, high = round(low * 9 / 5 + 32), round(high * 9 / 5 + 32)
+        own = self.hub.hvac_limits.get(self.address, {}).get(self._setpoint_kind(self.hvac_mode))
+        if own is None:
+            return low, high
+        both = max(low, own[0]), min(high, own[1])
+        return both if both[0] < both[1] else own
 
     @property
     def min_temp(self) -> float:
-        return self._limit(self._min_celsius)
+        return self._limits()[0]
 
     @property
     def max_temp(self) -> float:
-        return self._limit(self._max_celsius)
+        return self._limits()[1]
 
     @property
     def _state(self) -> dict[PanelType, int]:
