@@ -11,6 +11,8 @@ CONF_STUDIO_JSON = "studio_json"
 
 # Modules that announce their changes are updated instantly; the poll only heals missed broadcasts.
 POLL_INTERVAL = timedelta(seconds=30)
+# An HVAC module reports what it calls for a moment after it accepted a command.
+HVAC_SETTLE = 3
 # Sensors and contacts are read more often: not every model announces a change by itself.
 SENSOR_POLL_INTERVAL = timedelta(seconds=10)
 

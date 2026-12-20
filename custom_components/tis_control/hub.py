@@ -10,17 +10,18 @@ import logging
 import math
 from typing import TYPE_CHECKING, Any
 
-from tis_smartbus import OpCode, PanelType, Telegram, TISGateway
+from tis_smartbus import OpCode, PanelType, Telegram, TISConnectionError, TISGateway
 from tis_smartbus import commands as cmd
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
 from . import bus, bus_sensors, hvac
 from .const import (
     CONFIRM_TIMEOUT,
     DOMAIN,
+    HVAC_SETTLE,
     KIND_BINARY_SENSOR,
     KIND_CLIMATE,
     KIND_LIGHT,
@@ -93,6 +94,8 @@ class TISHub:
         self.hvac_status: dict[Address, hvac.Status] = {}
         self.stand_alone: dict[Address, bool] = {}
         self._hvac_locks: dict[Address, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # Timers of the reads that follow a command, to learn what the module made of it.
+        self._hvac_settle: dict[Address, CALLBACK_TYPE] = {}
         self._read_slots = asyncio.Semaphore(MAX_PARALLEL_READS)
         # Loop time of the last level telegram heard from each module.
         self._heard: dict[Address, float] = {}
@@ -130,6 +133,8 @@ class TISHub:
         """Stop listening, stop a scan in progress, then close the connection."""
         while self._unsubs:
             self._unsubs.pop()()
+        while self._hvac_settle:
+            self._hvac_settle.popitem()[1]()
         scans = [scan for scan in (self._scan, self._sensor_scan) if scan is not None]
         for scan in scans:
             scan.cancel()
@@ -254,6 +259,21 @@ class TISHub:
         await self.gateway.request(hvac.OPTION, *address, hvac.STAND_ALONE_READ, hvac.OPTION_REPLY, 1.0)
         return True
 
+    @callback
+    def _read_hvac_soon(self, address: Address) -> None:
+        """Read a module again once it has acted on a command, whoever sent it."""
+        if (cancel := self._hvac_settle.pop(address, None)) is not None:
+            cancel()
+
+        async def read(_now: datetime) -> None:
+            self._hvac_settle.pop(address, None)
+            try:
+                await self._async_read_hvac(address)
+            except TISConnectionError:
+                _LOGGER.debug("TIS module %s.%s: connection closed before the read after a command", *address)
+
+        self._hvac_settle[address] = async_call_later(self.hass, HVAC_SETTLE, read)
+
     async def async_set_hvac(self, address: Address, changes: dict[PanelType, int]) -> bool:
         """Change some fields of an HVAC module, which only takes its whole state at once.
 
@@ -304,6 +324,8 @@ class TISHub:
             self._misses[address] = 0
             self.hvac_status[address] = status
             self.panels[address].update(status.fields)
+            if status.demand is None:
+                self._read_hvac_soon(address)
             changed = True
         stand_alone = hvac.decode_stand_alone(tel.opcode, tel.content)
         if stand_alone is not None and stand_alone != self.stand_alone.get(address):

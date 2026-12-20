@@ -33,10 +33,14 @@ class Status:
     fields: dict[PanelType, int]
     fourth: int  # a setpoint no control changes; sent back as read
     room: int | None
+    demand: int | None  # what the module calls for now, as (mode << 4 | fan speed); None when not told
 
 
 def decode_status(opcode: int, content: bytes) -> Status | None:
-    """[power, cool, mode and fan, 1, room, heat, ?, auto, fourth, 0], after F8 (and F8 00) in some replies."""
+    """[power, cool, mode and fan, 1, room, heat, demand, auto, fourth, 0], after F8 (and F8 00) in some replies.
+
+    The reply to a command still carries the demand from before it, so there it is left out.
+    """
     if opcode not in (STATUS_REPLY, SET_REPLY) or len(content) < _SIZE:
         return None
     head, body = content[:-_SIZE], content[-_SIZE:]
@@ -54,6 +58,7 @@ def decode_status(opcode: int, content: bytes) -> Status | None:
         },
         fourth=body[8],
         room=room if room in _ROOM_RANGE else None,
+        demand=body[6] if opcode == STATUS_REPLY else None,
     )
 
 

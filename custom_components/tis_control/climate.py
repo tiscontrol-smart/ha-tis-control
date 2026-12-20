@@ -14,6 +14,7 @@ from homeassistant.components.climate import (
     FAN_MEDIUM,
     ClimateEntity,
     ClimateEntityFeature,
+    HVACAction,
     HVACMode,
 )
 from homeassistant.const import (
@@ -41,6 +42,7 @@ MODE_TO_HA = {
     AcMode.FAN: HVACMode.FAN_ONLY,
     AcMode.AUTO: HVACMode.HEAT_COOL,
 }
+MODE_TO_ACTION = {AcMode.COOL: HVACAction.COOLING, AcMode.HEAT: HVACAction.HEATING, AcMode.FAN: HVACAction.FAN}
 HA_TO_MODE = {v: k for k, v in MODE_TO_HA.items()}
 FAN_TO_HA = {FanSpeed.AUTO: FAN_AUTO, FanSpeed.LOW: FAN_LOW, FanSpeed.MEDIUM: FAN_MEDIUM, FanSpeed.HIGH: FAN_HIGH}
 HA_TO_FAN = {v: k for k, v in FAN_TO_HA.items()}
@@ -98,6 +100,23 @@ class TISClimate(TISEntity, ClimateEntity):
             return MODE_TO_HA[AcMode(self._state.get(PanelType.MODE, AcMode.COOL))]
         except ValueError:
             return HVACMode.COOL
+
+    @property
+    def hvac_action(self) -> HVACAction | None:
+        """What an HVAC module calls for now, which depends on the room and not only on the mode.
+
+        Unknown while Stand Alone is off: the outputs then follow the paired wall panel instead.
+        """
+        status = self.hub.hvac_status.get(self.address)
+        if status is None or not self.hub.stand_alone.get(self.address):
+            return None
+        if not self._state.get(PanelType.AC_POWER):
+            return HVACAction.OFF
+        if status.demand is None:
+            return None
+        if not status.demand & 0x0F:  # no fan speed: nothing runs
+            return HVACAction.IDLE
+        return MODE_TO_ACTION.get(status.demand >> 4)
 
     @property
     def fan_mode(self) -> str | None:

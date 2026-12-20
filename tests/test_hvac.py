@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -30,6 +31,7 @@ class Module:
     def __init__(self, gateway_class, state: str = OFF, stand_alone: bool = True) -> None:
         self.state, self.stand_alone = bytearray.fromhex(state), stand_alone
         self.commands: list[str] = []
+        self.demand = None  # what it calls for after the next command
         self.silent = False
         gateway_class.sensor_types = {ADDRESS: hvac.DEVICE_TYPE}
         gateway_class.request_hook = self.on_request
@@ -51,6 +53,8 @@ class Module:
             gw.replies[(ADDRESS, opcode)] = self.state.hex()
         elif opcode == hvac.SET:
             gw.replies[(ADDRESS, opcode)] = "f8" + self.state.hex()
+            if self.demand is not None:  # LIVE: the reply to a command still has the demand from before it
+                self.state[6] = self.demand
         elif opcode == hvac.OPTION and content == b"\x46":
             gw.replies[(ADDRESS, opcode)] = f"46{int(self.stand_alone):02x}f8"
 
@@ -85,7 +89,8 @@ async def _poll(hass: HomeAssistant, freezer) -> None:
 def test_status_frame() -> None:
     plain = hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex(OFF))
     assert plain == hvac.decode_status(hvac.STATUS_REPLY, bytes.fromhex("f800" + OFF))  # LIVE, asked with [00]
-    assert plain == hvac.decode_status(hvac.SET_REPLY, bytes.fromhex("f8" + OFF))
+    assert plain.demand == 0x01
+    assert replace(plain, demand=None) == hvac.decode_status(hvac.SET_REPLY, bytes.fromhex("f8" + OFF))
     assert plain.room is None  # 127: no sensor
     assert plain.fields[PanelType.COOL_SETPOINT] == 30
     assert hvac.encode_set(plain.fields, plain.fourth).hex() == "001e00011e1e1e00"
@@ -133,6 +138,64 @@ async def test_commands_send_the_whole_state(hass: HomeAssistant, module) -> Non
     assert module.commands[-1] == "001e130115181900"
     assert hass.states.get(ENTITY).state == STATE_OFF
     assert not [t for t in gw.sent if t[0] == "panel"]
+
+
+async def test_action_follows_what_the_module_calls_for(hass: HomeAssistant, freezer, module) -> None:
+    await _setup(hass)
+
+    def action() -> str | None:
+        return hass.states.get(ENTITY).attributes.get("hvac_action")
+
+    async def settle() -> None:
+        freezer.tick(timedelta(seconds=4))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert action() == "off"
+    # LIVE pairs of mode and demand: cool low, heat low, automatic while heating, fan high, no demand.
+    for mode, demand, expected in (
+        ("cool", 0x03, "cooling"),
+        ("heat", 0x13, "heating"),
+        ("heat_cool", 0x13, "heating"),
+        ("fan_only", 0x21, "fan"),
+        ("cool", 0x20, "idle"),
+    ):
+        module.demand = demand
+        await _call(hass, "set_hvac_mode", hvac_mode=mode)
+        assert action() is None  # the reply still tells the old one
+        await settle()
+        assert action() == expected
+    # The room reaches its temperature with no command: the next poll shows it.
+    module.state[6] = 0x03
+    await _poll(hass, freezer)
+    assert action() == "cooling"
+    # The outputs do not follow the module itself: do not claim that it cools.
+    module.stand_alone = False
+    await _poll(hass, freezer)
+    assert action() is None
+    module.stand_alone = True
+    await _poll(hass, freezer)
+    await _call(hass, "turn_off")
+    assert action() == "off"
+
+
+async def test_reads_after_a_command_are_one_and_stop_with_the_entry(hass: HomeAssistant, freezer, module) -> None:
+    entry = await _setup(hass)
+    gw = Module.gateways[-1]
+    await _call(hass, "turn_on")
+    await _call(hass, "set_fan_mode", fan_mode="low")
+    reads = [r for r in gw.requests if r[0] == hvac.STATUS]
+    freezer.tick(timedelta(seconds=4))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len([r for r in gw.requests if r[0] == hvac.STATUS]) == len(reads) + 1
+    await _call(hass, "turn_off")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    before = len(gw.requests)
+    freezer.tick(timedelta(seconds=4))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(gw.requests) == before
 
 
 async def test_unconfirmed_command_raises(hass: HomeAssistant, module) -> None:
