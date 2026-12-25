@@ -117,7 +117,7 @@ you see on your system.
 ## Known limitations
 
 - Only some motors report a position. Other curtains show the last movement.
-- **New in 0.4.0b8, not checked on every product yet:** wall-panel outputs, thermostats, infrared AC
+- **New in 0.4.0, not checked on every product yet:** wall-panel outputs, thermostats, infrared AC
   control, floor heating, motors, the air purifier and dehumidifier, the weather station, the energy meter,
   fans, security, audio, radiator valves and the control of Zigbee devices follow TIS's own definitions but
   have been tested with simulated modules only. Reading Zigbee devices has been checked on a real
