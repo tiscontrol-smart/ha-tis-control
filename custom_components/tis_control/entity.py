@@ -45,9 +45,9 @@ class TISEntity(Entity):
         self.async_on_remove(self.hub.subscribe(self.address, self.async_write_ha_state))
 
     async def _async_confirmed(
-        self, opcode: int, content: bytes, reply: int, accepted: Callable[[bytes], bool], read: str
+        self, opcode: int, content: bytes, reply: int, accepted: Callable[[bytes], bool], read: str | None
     ) -> None:
-        """Send a command that the module confirms, then read its new state."""
+        """Send a command that the module confirms, then read its new state unless the caller knows it."""
         try:
             confirmed = await self.hub.async_command(self.address, opcode, content, reply, accepted, read)
         except TISConnectionError as err:
@@ -85,7 +85,7 @@ class TISSensorEntity(TISEntity):
 
 
 class TISMachineEntity(TISEntity):
-    """An air purifier or dehumidifier, whose whole state comes with one read."""
+    """Something whose whole state comes with one named read, such as an air purifier."""
 
     @property
     def available(self) -> bool:
@@ -103,6 +103,23 @@ class TISMachineEntity(TISEntity):
                 appliances.machine_accepted,
                 self.spec["read"],
             )
+
+
+class TISZigbeeEntity(TISMachineEntity):
+    """A light or curtain behind a Zigbee gateway, whose state is ``zb<record>_<what>``."""
+
+    def zigbee(self, what: str) -> Any:
+        return self.state_of(f"zb{self.spec['zigbee']}_{what}")
+
+    async def _async_send(
+        self, opcode: int, content: bytes, reply: int, accepted: Callable[[int, bytes], bool], **expected: Any
+    ) -> None:
+        """Send a command and show what it asked for. The gateway reports the real state a moment later."""
+        number = self.spec["channel"]
+        await self._async_confirmed(
+            opcode, bytes([number]) + content, reply, lambda answer: accepted(number, answer), None
+        )
+        self.hub.set_fields(self.address, {f"zb{self.spec['zigbee']}_{k}": v for k, v in expected.items()})
 
 
 class TISChannelEntity(TISEntity):

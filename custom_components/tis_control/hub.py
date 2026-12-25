@@ -24,6 +24,7 @@ from .const import (
     DOMAIN,
     HVAC_SETTLE,
     KIND_CLIMATE,
+    KIND_FAN,
     KIND_LIGHT,
     KIND_SWITCH,
     MAX_PARALLEL_READS,
@@ -80,10 +81,14 @@ class TISHub:
             (d["subnet"], d["device"])
             for d in devices
             # A curtain made of two relays, and a motor that reports its position, are read the same way.
-            if d["type"] in (KIND_LIGHT, KIND_SWITCH) or "open" in d or d.get("position")
+            # What has a read of its own (Zigbee devices, an air purifier) is not.
+            if (d["type"] in (KIND_LIGHT, KIND_SWITCH, KIND_FAN) and "read" not in d)
+            or "open" in d
+            or d.get("position")
         }
         # HVAC modules do report their whole state, and so do the thermostats that answered when they were
-        # looked for; the other climate addresses are wall panels, which only announce changes. A Studio list does not say which is which, so those are asked once at the start.
+        # looked for; the other climate addresses are wall panels, which only announce changes. A Studio list does not say
+        # which is which, so those are asked once at the start.
         # Floor heating is none of these: its state comes with the sensor reads.
         climates = [d for d in devices if d["type"] == KIND_CLIMATE and "read" not in d]
         self.thermostats: set[Address] = {(d["subnet"], d["device"]) for d in climates if d.get("thermostat")}
@@ -115,7 +120,7 @@ class TISHub:
         self._pending: dict[tuple[int, int, int], list[tuple[int, asyncio.Future[None]]]] = defaultdict(list)
         self._scan: asyncio.Task[None] | None = None
         # Last value of each sensor field, and the reads that keep them fresh: (address, read name).
-        self.sensors: dict[tuple[int, int, str], int | float | bool] = {}
+        self.sensors: dict[tuple[int, int, str], int | float | bool | str] = {}
         self._sensor_reads: set[tuple[Address, str]] = {
             ((d["subnet"], d["device"]), d["read"])
             for d in devices
@@ -238,6 +243,12 @@ class TISHub:
                 changed = True
         return changed
 
+    @callback
+    def set_fields(self, address: Address, fields: bus_sensors.Fields) -> None:
+        """Store what a command has just set, ahead of the read that will confirm it."""
+        if self._store(address, fields):
+            self._notify(address)
+
     async def async_command(
         self,
         address: Address,
@@ -245,9 +256,9 @@ class TISHub:
         content: bytes,
         reply: int,
         accepted: Callable[[bytes], bool],
-        read: str,
+        read: str | None,
     ) -> bool:
-        """Send a command until the module confirms it, then do ``read`` to learn its new state.
+        """Send a command until the module confirms it, then do ``read``, if any, to learn its new state.
 
         Returns False when it was not confirmed. Raises TISConnectionError when the connection is closed.
         """
@@ -258,7 +269,8 @@ class TISHub:
                     break
             else:
                 return False
-        await self._async_check_sensor(address, read)
+        if read is not None:
+            await self._async_check_sensor(address, read)
         return True
 
     async def _async_check(self, address: Address) -> None:

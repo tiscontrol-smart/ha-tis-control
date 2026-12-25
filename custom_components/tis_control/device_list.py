@@ -20,6 +20,7 @@ from .const import (
     KIND_BINARY_SENSOR,
     KIND_CLIMATE,
     KIND_COVER,
+    KIND_FAN,
     KIND_LIGHT,
     KIND_SCENE,
     KIND_SENSOR,
@@ -69,6 +70,15 @@ def from_discovery(
                 "type": KIND_COVER,
                 "open": opening,
                 "close": closing,
+            })
+        fans = products.fans(dtype, answer)
+        for ch in fans:
+            out.append({
+                **common,
+                "id": f"{prefix}_fan_{ch}",
+                "name": f"Fan {ch}" if len(fans) > 1 else "Fan",
+                "type": KIND_FAN,
+                "channel": ch,
             })
         if profile.motor:
             out.append({

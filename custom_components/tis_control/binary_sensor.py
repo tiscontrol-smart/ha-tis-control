@@ -1,4 +1,4 @@
-"""Binary sensors: dry contacts, motion, occupancy and a full water tank, and each VRF unit's fault flag."""
+"""Binary sensors: dry contacts, motion, Zigbee security sensors and a full water tank, and each VRF unit's fault flag."""
 
 from __future__ import annotations
 
@@ -39,7 +39,9 @@ class TISBinarySensor(TISSensorEntity, BinarySensorEntity):
 
     def __init__(self, hub: TISHub, entry_id: str, spec: dict[str, Any]) -> None:
         super().__init__(hub, entry_id, spec)
-        if self.field in ("motion", "occupancy"):
+        if "class" in spec:
+            self._attr_device_class = BinarySensorDeviceClass(spec["class"])
+        elif self.field in ("motion", "occupancy"):
             self._attr_device_class = BinarySensorDeviceClass(self.field)
         elif self.field == "tank_full":
             self._attr_device_class = BinarySensorDeviceClass.PROBLEM
@@ -55,6 +57,8 @@ class TISBinarySensor(TISSensorEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
+        if "zigbee" in self.spec:
+            return {"tampered": self.hub.sensors.get((*self.address, f"zb{self.spec['zigbee']}_tamper"))}
         if not self.field.startswith("input_") or self.value is None:
             return None
         return {"contact": "closed" if self.value else "open", "normally_closed": self._normally_closed}

@@ -29,6 +29,9 @@ CURTAINS_IN_MODE = {1: 0, 4: 1, 13: 2, 15: 3, 20: 4}
 _DALI_LAMPS = tuple(range(1, 65))
 _DALI_RELAY_OFFSET = 70
 
+# The fan output of a panel has this channel number, whatever its firmware.
+PANEL_FAN = 70
+
 
 @dataclass(frozen=True, slots=True)
 class Profile:
@@ -43,6 +46,7 @@ class Profile:
     floor_zones: int = 0
     motor: bool = False
     position: bool = False
+    fans: tuple[int, ...] = ()
 
 
 def _channels(count: int, first: int = 1) -> tuple[int, ...]:
@@ -109,6 +113,8 @@ def _build() -> dict[int, Profile]:
     add((0x802F,), floor_zones=4)
     add((0x8010, 0x8055, 0x807C, 0x8110), motor=True)
     add((0x807C, 0x8110), position=True)
+    add((0x80B9,), fans=_channels(4))
+    add((0x801B, 0x80D0, 0x80D1, 0x80D2, 0x814A, 0x814B, 0x814C), fans=(PANEL_FAN,))
     return {code: Profile(**values) for code, values in parts.items()}
 
 
@@ -205,6 +211,13 @@ class Outputs:
     curtains: tuple[tuple[int, int], ...] = ()
 
 
+def fans(dtype: DeviceType, answers: Answers) -> tuple[int, ...]:
+    """The fan outputs of a module that answered."""
+    if answers.levels is None:
+        return ()
+    return tuple(ch for ch in profile_of(dtype).fans if ch == PANEL_FAN or ch <= len(answers.levels))
+
+
 def outputs(dtype: DeviceType, answers: Answers) -> Outputs:
     """The outputs in use, from the product's profile and what the module answered."""
     profile = profile_of(dtype)
@@ -261,7 +274,7 @@ async def _ask(gateway: TISGateway, address: tuple[int, int], opcode: int, conte
 async def _async_ask_module(gateway: TISGateway, module: DiscoveredDevice) -> Answers:
     profile, address = profile_of(module.device_type), module.address
     answers = Answers()
-    if profile.relays or profile.dimmers or profile.position:
+    if profile.relays or profile.dimmers or profile.position or profile.fans:
         answers.levels = await gateway.read_channels(*address)
         if answers.levels is None:
             answers.levels = await gateway.read_channels(*address)

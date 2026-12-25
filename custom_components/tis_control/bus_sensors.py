@@ -22,18 +22,20 @@ from typing import Any
 from tis_smartbus import Category, DiscoveredDevice, TISGateway
 from tis_smartbus.device_types import DeviceType
 
-from . import appliances, products
+from . import appliances, audio, products, security, zigbee
 from .const import (
+    KIND_ALARM,
     KIND_BINARY_SENSOR,
     KIND_FAN,
     KIND_HUMIDIFIER,
+    KIND_MEDIA_PLAYER,
     KIND_OPTION,
     KIND_SENSOR,
     MAX_PARALLEL_READS,
     READ_ATTEMPTS,
 )
 
-Fields = dict[str, int | float | bool]
+Fields = dict[str, int | float | bool | str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +46,11 @@ class Read:
     reply: int
     content: bytes = b""
     zone: int | None = None  # a floor-heating zone, whose reply only makes sense next to the question
+    field: str | None = None  # what the reply must contain, where a module may answer for another part
 
+
+_TRV = 0x6F  # one radiator valve of the valve gateway
+TRVS = 16
 
 READS: dict[str, Read] = {
     "multi": Read(0xDB00, 0xDB01),  # 10-function sensor: two contacts and motion
@@ -65,8 +71,18 @@ READS: dict[str, Read] = {
         )
         for zone in range(6)
     },
+    **{
+        f"area_{area}": Read(security.STATE, security.STATE_REPLY, bytes([area]), field=f"area_{area}")
+        for area in range(1, security.AREAS + 1)
+    },
+    "audio": Read(audio.CONTROL, audio.REPLY, audio.STATE),
+    **{
+        f"trv_{valve}": Read(0x2024, 0x2025, bytes([_TRV, valve - 1]), field=f"temperature_{valve}")
+        for valve in range(1, TRVS + 1)
+    },
 }
 
+ZIGBEE_GATEWAY = 0x807A  # the only one whose paired devices can be controlled so far
 AUTO_MULTI = 0x02CA  # the 10-function sensor's own announcement, the only one with a lux value
 AUTO_INPUTS = (0xDC22, 0xE017)
 AUTO_TEMPERATURE = 0xE3E5
@@ -150,6 +166,18 @@ def _decode_weather(content: bytes) -> Fields:
     return fields
 
 
+def _decode_trv(content: bytes) -> Fields:
+    """One radiator valve, which only counts when it is in use."""
+    if len(content) < 43 or content[2] != _OK or content[8] != 1 or content[7] >= TRVS:
+        return {}
+    valve = content[7] + 1
+    return {
+        f"setpoint_{valve}": content[40],
+        f"temperature_{valve}": content[41],
+        f"battery_voltage_{valve}": content[42] / 10,
+    }
+
+
 def _decode_meter(content: bytes) -> Fields:
     """[1, F8, volts, amperes, watts, ...] or [3, F8, kWh, ...], all floats."""
     if len(content) < 6 or content[1] != _OK:
@@ -195,6 +223,14 @@ def decode(opcode: int, content: bytes) -> Fields:
             {name: content[at] for name, at in _AIR_LEVELS.items() if size > at and 1 <= content[at] <= 5}
         )
         return fields
+    if opcode == zigbee.OPTION_REPLY and content[:1] == b"\x73":
+        return zigbee.decode_status(content)
+    if opcode == 0x2025 and content[:1] == bytes([_TRV]):
+        return _decode_trv(content)
+    if opcode in (security.STATE_REPLY, security.SET_REPLY):
+        return security.decode(content)
+    if opcode == audio.REPLY:
+        return audio.decode(content)
     if opcode == appliances.OPTION_REPLY:
         return appliances.decode_machine(content)
     if opcode == 0xE3E8:
@@ -217,6 +253,11 @@ _READS_OF: dict[int, tuple[str, ...]] = {
     0x8145: ("purifier",),
     0x8147: ("dehumidifier",),
     0x802F: ("temperatures",),
+    0x8050: ("audio",),
+    0x8062: tuple(f"trv_{valve}" for valve in range(1, TRVS + 1)),
+    **dict.fromkeys(security.GATEWAYS, ("area_1",)),
+    **dict.fromkeys(security.ONE_AREA, ("inputs", "area_1")),
+    **dict.fromkeys(security.ALL_AREAS, tuple(f"area_{area}" for area in range(1, security.AREAS + 1))),
     0x801D: ("temperatures",),
     # Panels with a temperature probe; the ones with contacts as well.
     **dict.fromkeys(
@@ -230,10 +271,10 @@ _READS_OF: dict[int, tuple[str, ...]] = {
 
 def reads_for(dtype: DeviceType) -> tuple[str, ...]:
     """The reads worth trying on a module of this type, so a big site is not asked for everything."""
-    if dtype.category in (Category.AUDIO, Category.GATEWAY) or "VRF" in dtype.model.upper():
-        return ()
     if (known := _READS_OF.get(dtype.code)) is not None:
         return known
+    if dtype.category in (Category.AUDIO, Category.GATEWAY) or "VRF" in dtype.model.upper():
+        return ()
     if dtype.category in _ANY:
         return ("multi", "temperature", "inputs", "room")
     if dtype.category is Category.PANEL or _HAS_INPUTS.search(dtype.model):
@@ -247,13 +288,16 @@ _COVERED_BY = {"inputs": "multi", "room": "temperature"}
 
 async def async_read(gateway: TISGateway, address: tuple[int, int], name: str) -> Fields | None:
     """Do one named read. None when the module did not answer."""
+    if name in zigbee.READS:
+        return await zigbee.async_read(gateway, address, name)
     read = READS[name]
     for _ in range(READ_ATTEMPTS):
         reply = await gateway.request(read.opcode, *address, read.content, read.reply, 1.0)
         if reply is not None and read.zone is not None:
             return appliances.decode_floor(reply.content, read.zone)
         if reply is not None:
-            return decode(reply.opcode, reply.content)
+            fields = decode(reply.opcode, reply.content)
+            return fields if read.field is None or read.field in fields else {}
     return None
 
 
@@ -275,9 +319,17 @@ async def async_probe(gateway: TISGateway, modules: Iterable[DiscoveredDevice]) 
                 found += [_spec(module, name, field) for field in fields if _shown(field, name)]
                 found += [{**_spec(module, name, spec["id"]), **spec, "id": f"{module.subnet}_{module.device}_{spec['id']}"}
                           for spec in _MACHINES.get(name, ())]
+                if name.startswith("area_"):
+                    found.append(_area(module, name))
                 if name == "multi":
                     # Cannot be asked for: the sensor announces it together with each change of motion.
                     found.append(_spec(module, name, "illuminance"))
+            if module.device_type.code == ZIGBEE_GATEWAY:
+                base = _spec(module, "", "")
+                found += [
+                    {**base, **spec, "id": f"{module.subnet}_{module.device}_{spec['id']}"}
+                    for spec in await zigbee.async_probe(gateway, module.address)
+                ]
         return found
 
     results = await asyncio.gather(*(probe(module) for module in modules))
@@ -291,6 +343,7 @@ _MACHINES: dict[str, tuple[dict[str, Any], ...]] = {
         {"id": "ion", "name": "Ioniser", "type": KIND_OPTION, "field": "ion", "function": appliances.PURIFIER_ION},
         {"id": "uv", "name": "UV light", "type": KIND_OPTION, "field": "uv", "function": appliances.PURIFIER_UV},
     ),
+    "audio": ({"id": "player", "name": "Audio player", "type": KIND_MEDIA_PLAYER},),
     "dehumidifier": (
         {"id": "dehumidifier", "name": "Dehumidifier", "type": KIND_HUMIDIFIER},
         {"id": "ion", "name": "Ioniser", "type": KIND_OPTION, "field": "ion", "function": appliances.DRY_ION},
@@ -307,7 +360,18 @@ def _shown(field: str, read: str) -> bool:
     """Whether a field is worth an entity of its own, rather than part of another one."""
     if read in _MACHINES:
         return field in _MACHINE_SENSORS
-    return not field.endswith("_nc") and field != "wind_unit"
+    return not field.startswith("area_") and not field.endswith("_nc") and field != "wind_unit"
+
+
+def _area(module: DiscoveredDevice, name: str) -> dict[str, Any]:
+    area = int(name.removeprefix("area_"))
+    return {
+        **_spec(module, name, name),
+        "name": f"Security area {area}" if module.device_type.code in security.ALL_AREAS else "Security",
+        "type": KIND_ALARM,
+        "area": area,
+        "enabled": area == 1 and module.device_type.code not in security.GATEWAYS,
+    }
 
 
 def _spec(module: DiscoveredDevice, read: str, field: str) -> dict[str, Any]:

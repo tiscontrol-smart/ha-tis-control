@@ -100,6 +100,11 @@ you see on your system.
 | AC wall panels from a TIS Studio list | Climate: power, mode, fan, setpoint |
 | Air purifier (TIS-AIR-PURIFIER) | Fan with 8 speeds and modes, ioniser and UV switches, PM2.5 and filter life |
 | Dehumidifier (TIS-AIR-DEHUMIDIFIER) | Dehumidifier with target humidity and modes, ioniser and child lock switches, tank full |
+| Fan module (TIS-FAN-4CH) and the fan output of TRITRON panels | Fan with 3 speeds |
+| Devices paired with a TIS-ZIG-PORT | Lights (dimming, colour, white tone), curtains with position; door, motion, smoke, gas and water sensors; battery |
+| Security modules (TIS-SEC-SM, TIS-SEC-PRO) and the security area of Zigbee gateways | Alarm panel per area: away, home (TIS *Day*), night, vacation, disarm |
+| Bus audio (AMP-5S1Z-MTX) | Media player: play, stop, volume, radio station |
+| Radiator valves (TIS-TRV-16CNV) | Room temperature, setpoint and battery voltage (reading only) |
 | Scenes | Button |
 | Dry contacts / digital inputs (RCU-…, input modules) | Binary sensor, on when the contact is active |
 | Motion (10-function and TIS-BEE sensors), occupancy (TIS-BEE) | Binary sensor |
@@ -113,17 +118,21 @@ you see on your system.
 
 - Only some motors report a position. Other curtains show the last movement.
 - **New in 0.4.0b8, not checked on every product yet:** wall-panel outputs, thermostats, infrared AC
-  control, floor heating, motors, the air purifier and dehumidifier, the weather station and the energy meter
-  follow TIS's own definitions but have been tested with simulated modules only. Try each one while you can
-  see the equipment, and please report what you see.
+  control, floor heating, motors, the air purifier and dehumidifier, the weather station, the energy meter,
+  fans, security, audio, radiator valves and the control of Zigbee devices follow TIS's own definitions but
+  have been tested with simulated modules only. Reading Zigbee devices has been checked on a real
+  TIS-ZIG-PORT. Try each one while you can see the equipment, and please report what you see.
+- **Security:** anyone who can use your Home Assistant can arm and disarm, without a code. The alarm panel
+  shows how an area is armed, **not** that an alarm is going off. Do not rely on it to be told of one. The
+  security area of a Zigbee gateway is added disabled; enable it if you use it.
+- Bus audio does not report whether it is playing, so Home Assistant shows its own last command.
 - Modules with several air conditioners show the first one.
-- Not supported yet: the 4-channel fan module and the fan output of TRITRON panels, water valve (TIS-ZIG-VALVE),
-  hotel units, analog inputs, radiator valves (TIS-TRV-16CNV), and devices behind a Zigbee gateway. Panels
-  that only have buttons have nothing to control; use them in TIS as before.
+- Not supported yet: the water valve (TIS-ZIG-VALVE), the value of analog inputs, devices paired with a
+  TIS-ZIG-WF-GTY-V4 or V5, and setting radiator valves. Panels and hotel units that only have buttons have
+  nothing to control; use them in TIS as before.
 - The values of an AC wall panel from a TIS Studio list appear once they have been changed or broadcast on the bus at least once.
 - An HVAC module only moves its outputs on a command from Home Assistant when its **Stand Alone** setting is
   on. While it is off, Home Assistant shows a message under **Settings → Repairs**.
-- Security and audio are not supported yet.
 - Sensors and contacts are read every 10 seconds. Models that announce a change by themselves show it at
   once; on the others, a contact closed for less than that can be missed.
 - A contact set as normally closed in the module is on when open. Its attributes always show whether the

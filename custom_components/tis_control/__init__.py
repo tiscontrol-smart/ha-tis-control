@@ -33,6 +33,7 @@ from .vrf.tisbus import CONNECTION_TIS_BUS, TisBusVrfTransport
 from .vrf.transport import VrfError, VrfTransport
 
 PLATFORMS = [
+    Platform.ALARM_CONTROL_PANEL,
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CLIMATE,
@@ -40,6 +41,7 @@ PLATFORMS = [
     Platform.FAN,
     Platform.HUMIDIFIER,
     Platform.LIGHT,
+    Platform.MEDIA_PLAYER,
     Platform.SENSOR,
     Platform.SWITCH,
 ]

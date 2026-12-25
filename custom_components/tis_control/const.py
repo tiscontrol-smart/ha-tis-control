@@ -46,9 +46,11 @@ KINDS = (KIND_LIGHT, KIND_SWITCH, KIND_COVER, KIND_CLIMATE, KIND_SCENE)
 # Found by asking the modules, never part of a TIS Studio export.
 KIND_SENSOR = "sensor"
 KIND_BINARY_SENSOR = "binary_sensor"
-KIND_FAN = "fan"  # an air purifier
+KIND_FAN = "fan"  # an air purifier, or a fan output
 KIND_HUMIDIFIER = "humidifier"  # a dehumidifier
 KIND_OPTION = "option"  # an on/off function of one of those two, shown as a switch
+KIND_ALARM = "alarm"  # an area of a security module
+KIND_MEDIA_PLAYER = "media_player"
 
 # A config entry is either a TIS bus gateway (no CONF_KIND, as entries made before VRF support) or a line
 # of TIS-VRF-AC gateways reached over Modbus.

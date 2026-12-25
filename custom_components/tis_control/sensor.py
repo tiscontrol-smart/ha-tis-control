@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
@@ -46,6 +47,9 @@ async def async_setup_entry(
 # Field -> device class and unit. Fields without one (the 1-5 air-quality levels) show the bare number.
 KINDS: dict[str, tuple[SensorDeviceClass | None, str | None]] = {
     "temperature": (SensorDeviceClass.TEMPERATURE, UnitOfTemperature.CELSIUS),
+    "setpoint": (SensorDeviceClass.TEMPERATURE, UnitOfTemperature.CELSIUS),
+    "battery": (SensorDeviceClass.BATTERY, PERCENTAGE),
+    "battery_voltage": (SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT),
     "humidity": (SensorDeviceClass.HUMIDITY, PERCENTAGE),
     "illuminance": (SensorDeviceClass.ILLUMINANCE, LIGHT_LUX),
     "pm25": (SensorDeviceClass.PM25, CONCENTRATION_MICROGRAMS_PER_CUBIC_METER),
@@ -57,6 +61,7 @@ KINDS: dict[str, tuple[SensorDeviceClass | None, str | None]] = {
     "wind_direction": (SensorDeviceClass.WIND_DIRECTION, DEGREE),
     "wind_speed": (SensorDeviceClass.WIND_SPEED, None),
 }
+_NUMBERED = re.compile(r"^zb\d+_|_\d+$")
 STATE_CLASSES = {
     "energy": SensorStateClass.TOTAL_INCREASING,
     "wind_direction": SensorStateClass.MEASUREMENT_ANGLE,
@@ -72,7 +77,7 @@ WIND_UNITS = {
 class TISSensor(TISSensorEntity, SensorEntity):
     def __init__(self, hub: TISHub, entry_id: str, spec: dict[str, Any]) -> None:
         super().__init__(hub, entry_id, spec)
-        kind = "temperature" if self.field.startswith("temperature_") else self.field
+        kind = _NUMBERED.sub("", self.field)  # one of several alike on the same module
         self._attr_device_class, self._unit = KINDS.get(kind, (None, None))
         self._attr_state_class = STATE_CLASSES.get(kind, SensorStateClass.MEASUREMENT)
 

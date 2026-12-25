@@ -11,9 +11,9 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import TISConfigEntry, appliances
+from . import TISConfigEntry, appliances, zigbee
 from .const import DOMAIN, KIND_COVER
-from .entity import TISEntity
+from .entity import TISEntity, TISZigbeeEntity
 
 # Commands are single UDP datagrams and state is pushed, so nothing needs throttling.
 PARALLEL_UPDATES = 0
@@ -28,7 +28,9 @@ async def async_setup_entry(
     )
 
 
-def _kind(spec: dict[str, Any]) -> type[TISCover]:
+def _kind(spec: dict[str, Any]) -> type[TISCover | TISZigbeeCover]:
+    if "zigbee" in spec:
+        return TISZigbeeCover
     if "open" in spec:
         return TISRelayCover
     return TISMotor if spec.get("motor") else TISCover
@@ -163,3 +165,40 @@ class TISMotor(TISRelayCover):
         self._command(self.hub.gateway.send, appliances.MOTOR, *self.address, content)
         self._attr_is_closed = closed
         self.async_write_ha_state()
+
+
+class TISZigbeeCover(TISZigbeeEntity, CoverEntity):
+    """A curtain motor paired with a TIS Zigbee gateway."""
+
+    _attr_device_class = CoverDeviceClass.CURTAIN
+    _attr_supported_features = (
+        CoverEntityFeature.OPEN
+        | CoverEntityFeature.CLOSE
+        | CoverEntityFeature.STOP
+        | CoverEntityFeature.SET_POSITION
+    )
+
+    @property
+    def current_cover_position(self) -> int | None:
+        return self.zigbee("position")
+
+    @property
+    def is_closed(self) -> bool | None:
+        position = self.current_cover_position
+        return None if position is None else position == 0
+
+    async def async_open_cover(self, **kwargs: Any) -> None:
+        await self._async_move(zigbee.OPEN)
+
+    async def async_close_cover(self, **kwargs: Any) -> None:
+        await self._async_move(zigbee.CLOSE)
+
+    async def async_stop_cover(self, **kwargs: Any) -> None:
+        await self._async_move(zigbee.STOP)
+
+    async def _async_move(self, action: int) -> None:
+        await self._async_send(zigbee.MOVE, bytes([action, 0, 0, 0]), zigbee.MOVE_REPLY, zigbee.move_accepted)
+
+    async def async_set_cover_position(self, **kwargs: Any) -> None:
+        content = bytes([kwargs[ATTR_POSITION], 0, 0])
+        await self._async_send(zigbee.POSITION, content, zigbee.POSITION_REPLY, zigbee.position_accepted)
