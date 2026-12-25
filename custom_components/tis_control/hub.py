@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable
+import dataclasses
 from datetime import datetime
 import logging
 import math
@@ -22,10 +23,8 @@ from .const import (
     CONFIRM_TIMEOUT,
     DOMAIN,
     HVAC_SETTLE,
-    KIND_BINARY_SENSOR,
     KIND_CLIMATE,
     KIND_LIGHT,
-    KIND_SENSOR,
     KIND_SWITCH,
     MAX_PARALLEL_READS,
     MISSES_BEFORE_UNAVAILABLE,
@@ -78,15 +77,24 @@ class TISHub:
         # Only modules with lighting/relay outputs answer a channel-status read; curtain and scene modules
         # and AC panels do not, and reading them would wrongly mark them unavailable.
         self._poll_targets: set[Address] = {
-            (d["subnet"], d["device"]) for d in devices if d["type"] in (KIND_LIGHT, KIND_SWITCH)
+            (d["subnet"], d["device"])
+            for d in devices
+            # A curtain made of two relays, and a motor that reports its position, are read the same way.
+            if d["type"] in (KIND_LIGHT, KIND_SWITCH) or "open" in d or d.get("position")
         }
-        # HVAC modules do report their whole state; the other climate addresses are wall panels, which only
-        # announce changes. A Studio list does not say which is which, so those are asked once at the start.
-        climates = [d for d in devices if d["type"] == KIND_CLIMATE]
+        # HVAC modules do report their whole state, and so do the thermostats that answered when they were
+        # looked for; the other climate addresses are wall panels, which only announce changes. A Studio list does not say which is which, so those are asked once at the start.
+        # Floor heating is none of these: its state comes with the sensor reads.
+        climates = [d for d in devices if d["type"] == KIND_CLIMATE and "read" not in d]
+        self.thermostats: set[Address] = {(d["subnet"], d["device"]) for d in climates if d.get("thermostat")}
+        # Extra reads a thermostat did not answer, so they are not asked for at every poll.
+        self._unanswered: set[tuple[Address, int]] = set()
         self._climates: set[Address] = {(d["subnet"], d["device"]) for d in climates}
         self.hvac_modules: set[Address] = {
             (d["subnet"], d["device"]) for d in climates if d.get("model") == hvac.MODEL
-        }
+        } | self.thermostats
+        # Whether an address can be read at all is kept per address; one with outputs as well is read for both.
+        self._output_modules = set(self._poll_targets)
         self._poll_targets |= self.hvac_modules
         self._maybe_hvac: set[Address] = {
             (d["subnet"], d["device"]) for d in climates if not d.get("model")
@@ -111,8 +119,12 @@ class TISHub:
         self._sensor_reads: set[tuple[Address, str]] = {
             ((d["subnet"], d["device"]), d["read"])
             for d in devices
-            if d["type"] in (KIND_SENSOR, KIND_BINARY_SENSOR)
+            if "read" in d
         }
+        # The weather station's wind speed is meaningless without the unit chosen on it.
+        self._sensor_reads |= {(address, "wind_unit") for address, read in self._sensor_reads if read == "weather"}
+        # One question at a time per module: several of its reads and commands share a reply code.
+        self._module_locks: dict[Address, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._sensor_misses: dict[tuple[Address, str], int] = {}
         self._sensor_scan: asyncio.Task[None] | None = None
 
@@ -201,16 +213,53 @@ class TISHub:
         await asyncio.gather(*(self._async_check_sensor(*key) for key in sorted(self._sensor_reads)))
 
     async def _async_check_sensor(self, address: Address, read: str) -> None:
-        """Do one sensor read. _on_telegram stores the values; this only notices a silent module."""
+        """Do one sensor read, store what it says and notice a silent module."""
         key = (address, read)
-        async with self._read_slots:
-            answered = await bus_sensors.async_read(self.gateway, address, read) is not None
+        async with self._module_locks[address], self._read_slots:
+            fields = await bus_sensors.async_read(self.gateway, address, read)
+        # Most values are already stored: _on_telegram hears the reply too. A zone's are only known here.
+        answered = fields is not None
+        if self._store(address, fields or {}):
+            self._notify(address)
         before = self._sensor_misses.get(key, MISSES_BEFORE_UNAVAILABLE)
         self._sensor_misses[key] = 0 if answered else before + 1
         gone = self._sensor_misses[key] >= MISSES_BEFORE_UNAVAILABLE
         if gone != (before >= MISSES_BEFORE_UNAVAILABLE):
             _LOGGER.info("TIS sensor %s.%s is %s", *address, "not answering" if gone else "answering again")
             self._notify(address)
+
+    @callback
+    def _store(self, address: Address, fields: bus_sensors.Fields) -> bool:
+        """Remember the values of a reply. Returns whether any of them changed."""
+        changed = False
+        for name, value in fields.items():
+            if self.sensors.get((*address, name)) != value:
+                self.sensors[(*address, name)] = value
+                changed = True
+        return changed
+
+    async def async_command(
+        self,
+        address: Address,
+        opcode: int,
+        content: bytes,
+        reply: int,
+        accepted: Callable[[bytes], bool],
+        read: str,
+    ) -> bool:
+        """Send a command until the module confirms it, then do ``read`` to learn its new state.
+
+        Returns False when it was not confirmed. Raises TISConnectionError when the connection is closed.
+        """
+        async with self._module_locks[address]:
+            for _ in range(SEND_ATTEMPTS):
+                answer = await self.gateway.request(opcode, *address, content, reply, 1.0)
+                if answer is not None and accepted(answer.content):
+                    break
+            else:
+                return False
+        await self._async_check_sensor(address, read)
+        return True
 
     async def _async_check(self, address: Address) -> None:
         """Read one module and record whether it answers.
@@ -227,8 +276,8 @@ class TISHub:
             async with self._read_slots:  # a few at a time: each timeout runs from its send
                 if address in self.hvac_modules:
                     answered = await self._async_read_hvac(address)
-                else:
-                    answered = await self.gateway.read_channels(*address) is not None
+                if address in self._output_modules:
+                    answered = await self.gateway.read_channels(*address) is not None or answered
             if answered or self._heard.get(address, -math.inf) >= started:
                 break
         was_online = self.online.get(address)
@@ -255,6 +304,8 @@ class TISHub:
 
     async def _async_read_hvac(self, address: Address) -> bool:
         """Read an HVAC module's state, Stand Alone setting, unit and limits. _on_telegram stores them."""
+        if address in self.thermostats:
+            return await self._async_read_thermostat(address)
         unit_first = address not in self.fahrenheit  # so that no number is shown in the wrong unit
         if unit_first:
             await self._async_read_hvac_unit(address)
@@ -266,6 +317,22 @@ class TISHub:
         if address not in self.hvac_status:  # the unit turned out to have changed
             await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0)
         await self.gateway.request(hvac.LIMITS, *address, hvac.LIMITS_READ, hvac.LIMITS_REPLY, 1.0)
+        return address in self.hvac_status
+
+    async def _async_read_thermostat(self, address: Address) -> bool:
+        """A thermostat has the same state frame as an HVAC module, but not always its unit and limits."""
+        for opcode, content, reply in (
+            (hvac.UNIT, b"", hvac.UNIT_REPLY),
+            (hvac.LIMITS, hvac.LIMITS_READ, hvac.LIMITS_REPLY),
+        ):
+            if (address, opcode) in self._unanswered:
+                continue
+            if await self.gateway.request(opcode, *address, content, reply, 1.0) is None:
+                self._unanswered.add((address, opcode))
+        if await self.gateway.request(hvac.STATUS, *address, b"", hvac.STATUS_REPLY, 1.0) is None:
+            # Silent altogether: what it can answer is found out again once it is back.
+            self._unanswered = {key for key in self._unanswered if key[0] != address}
+            return False
         return address in self.hvac_status
 
     async def _async_read_hvac_unit(self, address: Address) -> None:
@@ -294,8 +361,10 @@ class TISHub:
 
         self._hvac_settle[address] = async_call_later(self.hass, HVAC_SETTLE, read)
 
-    async def async_set_hvac(self, address: Address, changes: dict[PanelType, int]) -> bool:
+    async def async_set_hvac(self, address: Address, changes: dict[PanelType, int], dry: int | None = None) -> bool:
         """Change some fields of an HVAC module, which only takes its whole state at once.
+
+        ``dry`` is the setpoint of the dry mode, which wall panels have no field for.
 
         Returns False when the state to start from could not be read or the module did not accept the
         command. Raises TISConnectionError when the connection is closed.
@@ -305,10 +374,12 @@ class TISHub:
                 return False
             for _ in range(SEND_ATTEMPTS):
                 # Built for each send: a wall panel may have changed another field meanwhile.
-                content = hvac.encode_set({**self.panels[address], **changes}, self.hvac_status[address].fourth)
+                fourth = self.hvac_status[address].fourth if dry is None else dry
+                content = hvac.encode_set({**self.panels[address], **changes}, fourth)
                 reply = await self.gateway.request(hvac.SET, *address, content, hvac.SET_REPLY, 1.0)
                 if reply is not None and hvac.accepted(reply.content):
                     self.panels[address].update(changes)
+                    self.hvac_status[address] = dataclasses.replace(self.hvac_status[address], fourth=fourth)
                     self._notify(address)
                     return True
         return False
@@ -375,7 +446,7 @@ class TISHub:
         if address not in self._modules:
             return
         changed = False
-        if tel.device_type == hvac.DEVICE_TYPE and address in self._climates:
+        if address in self.thermostats or (tel.device_type == hvac.DEVICE_TYPE and address in self._climates):
             changed = self._on_hvac_telegram(address, tel)
         levels = cmd.decode_channel_levels(tel.opcode, tel.content)
         for item in levels:
@@ -392,10 +463,7 @@ class TISHub:
         if levels:
             self._heard[address] = self.hass.loop.time()
             self._misses[address] = 0
-        for name, value in bus_sensors.decode(tel.opcode, tel.content).items():
-            if self.sensors.get((*address, name)) != value:
-                self.sensors[(*address, name)] = value
-                changed = True
+        changed |= self._store(address, bus_sensors.decode(tel.opcode, tel.content))
         if tel.opcode == OpCode.PANEL_CONTROL_REPLY:
             field = cmd.decode_panel(tel.content)
             if field is not None and address in self.hvac_modules and field[0] in hvac.SETPOINTS:

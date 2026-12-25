@@ -5,21 +5,33 @@ from async_probe, which only reads.
 
 A decoded reply is a flat dict of fields: ``input_1`` ... (True = contact closed), ``input_1_nc`` (True when
 the module says the contact is the normally-closed kind), ``motion``, ``occupancy``, ``temperature`` in °C,
-``humidity`` in % and ``illuminance`` in lux.
+``humidity`` in %, ``illuminance`` in lux, and what sensor.py and binary_sensor.py list for air quality,
+weather, energy meters and the two air machines.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+import math
 from dataclasses import dataclass
 import re
+import struct
 from typing import Any
 
 from tis_smartbus import Category, DiscoveredDevice, TISGateway
 from tis_smartbus.device_types import DeviceType
 
-from .const import KIND_BINARY_SENSOR, KIND_SENSOR, MAX_PARALLEL_READS, READ_ATTEMPTS
+from . import appliances, products
+from .const import (
+    KIND_BINARY_SENSOR,
+    KIND_FAN,
+    KIND_HUMIDIFIER,
+    KIND_OPTION,
+    KIND_SENSOR,
+    MAX_PARALLEL_READS,
+    READ_ATTEMPTS,
+)
 
 Fields = dict[str, int | float | bool]
 
@@ -31,6 +43,7 @@ class Read:
     opcode: int
     reply: int
     content: bytes = b""
+    zone: int | None = None  # a floor-heating zone, whose reply only makes sense next to the question
 
 
 READS: dict[str, Read] = {
@@ -39,6 +52,19 @@ READS: dict[str, Read] = {
     "inputs": Read(0x012C, 0x012D),  # digital inputs, also the TIS-BEE motion/occupancy sensor
     "room": Read(0xE0EC, 0xE0ED),  # AIR/BUS-ES sensors give their temperature in the climate status
     "health": Read(0x2024, 0x2025, b"\x14\x00"),  # air-quality sensor, as the TIS app reads it
+    "temperatures": Read(0xE3E7, 0xE3E8, b"\x00"),  # panels and temperature modules, one byte per probe
+    "weather": Read(0x2020, 0x2021, b"\x04\x00"),
+    "wind_unit": Read(0x2020, 0x2021, b"\x10\x00"),
+    "meter": Read(0x2010, 0x2011, b"\x01"),
+    "energy": Read(0x2010, 0x2011, b"\x03"),
+    "purifier": Read(appliances.OPTION, appliances.OPTION_REPLY, bytes([appliances.STATE])),
+    "dehumidifier": Read(appliances.OPTION, appliances.OPTION_REPLY, bytes([appliances.STATE])),
+    **{
+        f"floor_{zone}": Read(
+            appliances.FLOOR_STATE, appliances.FLOOR_STATE_REPLY, appliances.floor_request(zone), zone
+        )
+        for zone in range(6)
+    },
 }
 
 AUTO_MULTI = 0x02CA  # the 10-function sensor's own announcement, the only one with a lux value
@@ -78,6 +104,65 @@ def _room(celsius: int) -> Fields:
     return {"temperature": celsius} if celsius <= _MAX_ROOM_TEMPERATURE else {}
 
 
+_AIR_LEVELS = {"co2_level": 31, "voc_level": 32, "co_level": 33}
+
+
+def _decode_temperatures(content: bytes) -> Fields:
+    """[°F?, one signed byte per probe]. A probe that is not connected reads far below any real place."""
+    if len(content) < 2 or content[0] > 1:
+        return {}
+    probes: Fields = {}
+    for number, raw in enumerate(content[1:], 1):
+        degrees = raw - 256 if raw > 127 else raw
+        celsius = round((degrees - 32) * 5 / 9, 1) if content[0] else degrees
+        if -40 <= celsius <= 100:
+            probes[f"temperature_{number}"] = celsius
+    return {"temperature": probes["temperature_1"]} if len(content) == 2 and probes else probes
+
+
+def _float(content: bytes, at: int, low: float, high: float) -> float | None:
+    """A big-endian float, or None when it is no reading: a misread one is usually absurdly large."""
+    if len(content) < at + 4:
+        return None
+    value: float = struct.unpack_from(">f", content, at)[0]
+    return value if math.isfinite(value) and low <= value <= high else None
+
+
+def _decode_weather(content: bytes) -> Fields:
+    if len(content) >= 3 and content[0] == 0x10 and content[1] == _OK and content[2] in (1, 2, 3):
+        return {"wind_unit": content[2]}
+    if len(content) < 13 or content[0] != 0x04 or content[2] != _OK:
+        return {}
+    fields: Fields = {}
+    if (temperature := _float(content, 4, -60, 80)) is not None:
+        fields["temperature"] = round(temperature, 1)
+    if content[8] <= 100:
+        fields["humidity"] = content[8]
+    if (wind := _float(content, 9, 0, 400)) is not None:
+        fields["wind_speed"] = round(wind, 1)
+    # One bit per compass point from north, clockwise; two neighbours together mean between them.
+    points = [n * 45 for n in range(8) if content[3] >> n & 1]
+    if points and len(points) <= 2:
+        first, last = points[0], points[-1]
+        fields["wind_direction"] = ((first + last + (360 if last - first > 180 else 0)) / 2) % 360
+    if len(content) >= 24:
+        fields["uv_index"] = content[23]
+    return fields
+
+
+def _decode_meter(content: bytes) -> Fields:
+    """[1, F8, volts, amperes, watts, ...] or [3, F8, kWh, ...], all floats."""
+    if len(content) < 6 or content[1] != _OK:
+        return {}
+    layout: dict[str, tuple[int, float, float]] = {}
+    if content[0] == 0x01:
+        layout = {"voltage": (2, 0, 1000), "current": (6, 0, 10000), "power": (10, -5e6, 5e6)}
+    elif content[0] == 0x03:
+        layout = {"energy": (2, 0, 1e9)}
+    values = {name: _float(content, *where) for name, where in layout.items()}
+    return {name: round(value, 2) for name, value in values.items() if value is not None}
+
+
 def decode(opcode: int, content: bytes) -> Fields:
     """The fields carried by a reply or an announcement, empty for anything else."""
     size = len(content)
@@ -104,21 +189,51 @@ def decode(opcode: int, content: bytes) -> Fields:
     if opcode == 0xE0ED and size == 10:
         return _room(content[4])
     if opcode == 0x2025 and size >= 15 and content[0] == _HEALTH and content[2] == _OK:
-        return {"temperature": content[13], "humidity": content[14]}
+        fields: Fields = {"temperature": content[13], "humidity": content[14]}
+        # Levels from 1 (good) to 5; 0 while the sensor warms up or does not have that part.
+        fields.update(
+            {name: content[at] for name, at in _AIR_LEVELS.items() if size > at and 1 <= content[at] <= 5}
+        )
+        return fields
+    if opcode == appliances.OPTION_REPLY:
+        return appliances.decode_machine(content)
+    if opcode == 0xE3E8:
+        return _decode_temperatures(content)
+    if opcode == 0x2021:
+        return _decode_weather(content)
+    if opcode == 0x2011:
+        return _decode_meter(content)
     return {}
 
 
 _HAS_INPUTS = re.compile(r"RCU|ZONE|\dZ\b|\d-?IN$|DRY", re.IGNORECASE)
 _ANY = (Category.SENSOR, Category.INPUT, Category.OTHER)
-_HEALTH_TYPES = (0x8022, 0x8134)
+_HEALTH_TYPES = (0x8022, 0x8134, 0x8149)
+# Products whose reads are known outright, instead of trying what their category might answer.
+_READS_OF: dict[int, tuple[str, ...]] = {
+    **dict.fromkeys(_HEALTH_TYPES, ("health",)),
+    0x8057: ("weather", "wind_unit"),
+    0x8060: ("meter", "energy"),
+    0x8145: ("purifier",),
+    0x8147: ("dehumidifier",),
+    0x802F: ("temperatures",),
+    0x801D: ("temperatures",),
+    # Panels with a temperature probe; the ones with contacts as well.
+    **dict.fromkeys(
+        (0x8015, 0x8024, 0x8025, 0x8026, 0x8043, 0x804C, 0x8053, 0x807E, 0x807F, 0x8080, 0x808B, 0x808C,
+         0x808D, 0x8093),
+        ("temperatures",),
+    ),
+    **dict.fromkeys((0x8017, 0x8018, 0x8019), ("inputs", "temperatures")),
+}
 
 
 def reads_for(dtype: DeviceType) -> tuple[str, ...]:
     """The reads worth trying on a module of this type, so a big site is not asked for everything."""
     if dtype.category in (Category.AUDIO, Category.GATEWAY) or "VRF" in dtype.model.upper():
         return ()
-    if dtype.code in _HEALTH_TYPES:
-        return ("health",)
+    if (known := _READS_OF.get(dtype.code)) is not None:
+        return known
     if dtype.category in _ANY:
         return ("multi", "temperature", "inputs", "room")
     if dtype.category is Category.PANEL or _HAS_INPUTS.search(dtype.model):
@@ -135,6 +250,8 @@ async def async_read(gateway: TISGateway, address: tuple[int, int], name: str) -
     read = READS[name]
     for _ in range(READ_ATTEMPTS):
         reply = await gateway.request(read.opcode, *address, read.content, read.reply, 1.0)
+        if reply is not None and read.zone is not None:
+            return appliances.decode_floor(reply.content, read.zone)
         if reply is not None:
             return decode(reply.opcode, reply.content)
     return None
@@ -155,7 +272,9 @@ async def async_probe(gateway: TISGateway, modules: Iterable[DiscoveredDevice]) 
                 if not fields:
                     continue
                 answered.add(name)
-                found += [_spec(module, name, field) for field in fields if not field.endswith("_nc")]
+                found += [_spec(module, name, field) for field in fields if _shown(field, name)]
+                found += [{**_spec(module, name, spec["id"]), **spec, "id": f"{module.subnet}_{module.device}_{spec['id']}"}
+                          for spec in _MACHINES.get(name, ())]
                 if name == "multi":
                     # Cannot be asked for: the sensor announces it together with each change of motion.
                     found.append(_spec(module, name, "illuminance"))
@@ -165,17 +284,42 @@ async def async_probe(gateway: TISGateway, modules: Iterable[DiscoveredDevice]) 
     return [spec for specs in results for spec in specs]
 
 
+# The controls that come with a machine's state read, next to its sensors.
+_MACHINES: dict[str, tuple[dict[str, Any], ...]] = {
+    "purifier": (
+        {"id": "purifier", "name": "Air purifier", "type": KIND_FAN},
+        {"id": "ion", "name": "Ioniser", "type": KIND_OPTION, "field": "ion", "function": appliances.PURIFIER_ION},
+        {"id": "uv", "name": "UV light", "type": KIND_OPTION, "field": "uv", "function": appliances.PURIFIER_UV},
+    ),
+    "dehumidifier": (
+        {"id": "dehumidifier", "name": "Dehumidifier", "type": KIND_HUMIDIFIER},
+        {"id": "ion", "name": "Ioniser", "type": KIND_OPTION, "field": "ion", "function": appliances.DRY_ION},
+        {"id": "child_lock", "name": "Child lock", "type": KIND_OPTION, "field": "child_lock",
+         "function": appliances.DRY_LOCK},
+    ),
+}
+_MACHINE_SENSORS = ("pm25", "filter_life", "humidity", "tank_full")
+_BINARY = re.compile(r"input_\d+|motion|occupancy|tank_full")
+_NAMES = {"pm25": "PM2.5", "co2_level": "CO2 level", "voc_level": "VOC level", "co_level": "CO level", "uv_index": "UV index"}
+
+
+def _shown(field: str, read: str) -> bool:
+    """Whether a field is worth an entity of its own, rather than part of another one."""
+    if read in _MACHINES:
+        return field in _MACHINE_SENSORS
+    return not field.endswith("_nc") and field != "wind_unit"
+
+
 def _spec(module: DiscoveredDevice, read: str, field: str) -> dict[str, Any]:
     subnet, device = module.address
-    numeric = field in ("temperature", "humidity", "illuminance")
     return {
         "id": f"{subnet}_{device}_{field}",
-        "name": field.replace("_", " ").capitalize(),
-        "type": KIND_SENSOR if numeric else KIND_BINARY_SENSOR,
+        "name": _NAMES.get(field) or field.replace("_", " ").capitalize(),
+        "type": KIND_BINARY_SENSOR if _BINARY.fullmatch(field) else KIND_SENSOR,
         "subnet": subnet,
         "device": device,
-        "module": module.name or f"{module.device_type.model} {subnet}.{device}",
-        "model": module.device_type.model,
+        "module": module.name or f"{products.model_of(module.device_type)} {subnet}.{device}",
+        "model": products.model_of(module.device_type),
         "read": read,
         "field": field,
     }

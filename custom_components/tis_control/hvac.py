@@ -43,7 +43,7 @@ class Status:
     """What the module reports: the same fields a wall panel announces, plus two only found here."""
 
     fields: dict[PanelType, int]
-    fourth: int  # a setpoint no control changes; sent back as read
+    fourth: int  # the setpoint of the dry mode, which only thermostats use; otherwise sent back as read
     room: int  # as sent, see room_temperature
     demand: int | None  # what the module calls for now, as (mode << 4 | fan speed); None when not told
 
@@ -109,7 +109,11 @@ def decode_fahrenheit(opcode: int, content: bytes) -> bool | None:
 
 def decode_limits(opcode: int, content: bytes) -> dict[PanelType, tuple[int, int]]:
     """[F8, 00, then low and high for cool, heat, auto and the fourth setpoint]; empty for anything else."""
-    if opcode != LIMITS_REPLY or len(content) != 10 or content[0] != _OK or content[1] != 0:
+    if opcode != LIMITS_REPLY:
+        return {}
+    if len(content) == 9:  # some thermostats leave out the first two bytes
+        content = bytes([_OK, 0]) + content
+    if len(content) not in (10, 11) or content[0] != _OK or content[1] != 0:
         return {}
     pairs = zip(SETPOINTS, content[2::2], content[3::2], strict=False)
     return {kind: (low, high) for kind, low, high in pairs if low < high}

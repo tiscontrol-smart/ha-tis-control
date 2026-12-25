@@ -1,4 +1,4 @@
-"""Binary sensors: dry contacts, motion and occupancy on the TIS bus, and each VRF unit's fault flag."""
+"""Binary sensors: dry contacts, motion, occupancy and a full water tank, and each VRF unit's fault flag."""
 
 from __future__ import annotations
 
@@ -41,6 +41,8 @@ class TISBinarySensor(TISSensorEntity, BinarySensorEntity):
         super().__init__(hub, entry_id, spec)
         if self.field in ("motion", "occupancy"):
             self._attr_device_class = BinarySensorDeviceClass(self.field)
+        elif self.field == "tank_full":
+            self._attr_device_class = BinarySensorDeviceClass.PROBLEM
 
     @property
     def _normally_closed(self) -> bool:

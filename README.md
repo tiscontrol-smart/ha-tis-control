@@ -37,16 +37,17 @@ folder and restart.
 2. Enter the IP address of any TIS IP gateway. Home Assistant asks every module on the network to
    identify itself (read-only — nothing is switched).
 3. Choose:
-   - **Add the modules that were found** — dimmers become dimmable lights, relay modules become
-     switches, HVAC modules become climate entities; or
+   - **Add the modules that were found** — each module is asked what it is set up for, so relays that
+     drive a curtain become a curtain, and relays that belong to an air conditioner are left alone; or
    - **Import from TIS Studio** — paste the `devices.json` from TIS Studio (*Configuration → Home
      Assistant*) to get your real room and channel names, curtains and scenes.
 
 Sites with several IP gateways are handled automatically: the integration learns which gateway each
 module sits behind and sends commands there.
 
-To change the gateway address later: **TIS Control → ⋮ → Reconfigure**. Reconfiguring also adds sensors and
-dry contacts that were not there before, so an installation made with an older version gets them too.
+To change the gateway address later: **TIS Control → ⋮ → Reconfigure**. Reconfiguring also adds
+sensors, and the controls of products an older version did not know. Entities you already have are not changed:
+if an older version made two switches of a curtain's relays, delete the TIS gateway entry and add it again.
 
 ### VRF indoor units (TIS-VRF-AC)
 
@@ -88,19 +89,38 @@ you see on your system.
 |---|---|
 | Dimmer channels (DIM-…, DMX) | Light with brightness and fade |
 | Relay channels (RLY-…, RCU-…) | Switch (use *Show as → Light* for lighting) |
+| Wall panels, couplers and thermostats with relays or dimmers (VEN-…, TIT-…, EON-…, TER-…, MRS-…, LUNA-…, IO-…, TRITRON-…, ACM-…, ADS-…) | Switch or light per channel, following the panel's own output setting |
+| Two relays set up as a curtain | Cover: open / close / stop |
 | Curtain channels | Cover: open / close / stop |
+| Curtain and roller motors, projector lift (TIS-M3, TIS-M7, TIS-TM-120, PRJ-LFT) | Cover, with position where the motor reports it |
 | HVAC modules (HVAC6-3A-T) | Climate: power, mode, fan, setpoint; what it is doing now (cooling, heating, fan, idle) while **Stand Alone** is on; room temperature if the module has a sensor. A module set to °C or °F is shown in the unit you use, with the setpoint limits stored in the module |
-| AC wall panels | Climate: power, mode, fan, setpoint |
+| Thermostats and touch panels with air conditioning (VEN-AC-…, MER-AC-…, LUNA-TFT, …) | Climate: power, mode (with dry), fan, setpoint, room temperature |
+| Infrared AC controllers (AUTO-IRE-T, ES-IR, OS-MMV2-IRE) | Climate; the air conditioner's infrared codes must already be set up in the module |
+| Floor heating of thermostats and AC-6VAL-6T / TIS-4T-IN zones | Climate per zone: on/off, setpoint, room temperature |
+| AC wall panels from a TIS Studio list | Climate: power, mode, fan, setpoint |
+| Air purifier (TIS-AIR-PURIFIER) | Fan with 8 speeds and modes, ioniser and UV switches, PM2.5 and filter life |
+| Dehumidifier (TIS-AIR-DEHUMIDIFIER) | Dehumidifier with target humidity and modes, ioniser and child lock switches, tank full |
 | Scenes | Button |
 | Dry contacts / digital inputs (RCU-…, input modules) | Binary sensor, on when the contact is active |
 | Motion (10-function and TIS-BEE sensors), occupancy (TIS-BEE) | Binary sensor |
 | Temperature, humidity, light level, where the sensor gives them | Sensor |
+| Air quality (TIS-HEALTH-CM) | Temperature, humidity, and CO2, VOC and CO levels from 1 to 5 |
+| Weather station (TIS-WS-71) | Temperature, humidity, wind speed and direction, UV index |
+| Energy meter (MET-EN-1PH) | Voltage, current, power, energy |
 | VRF indoor units (TIS-VRF-AC) | Climate per unit, fault and fault-code sensors |
 
 ## Known limitations
 
-- Curtain position is not reported by the modules; the cover shows the last command.
-- The values of an AC wall panel appear once they have been changed or broadcast on the bus at least once.
+- Only some motors report a position. Other curtains show the last movement.
+- **New in 0.4.0b8, not checked on every product yet:** wall-panel outputs, thermostats, infrared AC
+  control, floor heating, motors, the air purifier and dehumidifier, the weather station and the energy meter
+  follow TIS's own definitions but have been tested with simulated modules only. Try each one while you can
+  see the equipment, and please report what you see.
+- Modules with several air conditioners show the first one.
+- Not supported yet: the 4-channel fan module and the fan output of TRITRON panels, water valve (TIS-ZIG-VALVE),
+  hotel units, analog inputs, radiator valves (TIS-TRV-16CNV), and devices behind a Zigbee gateway. Panels
+  that only have buttons have nothing to control; use them in TIS as before.
+- The values of an AC wall panel from a TIS Studio list appear once they have been changed or broadcast on the bus at least once.
 - An HVAC module only moves its outputs on a command from Home Assistant when its **Stand Alone** setting is
   on. While it is off, Home Assistant shows a message under **Settings → Repairs**.
 - Security and audio are not supported yet.

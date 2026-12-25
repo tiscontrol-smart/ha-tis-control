@@ -5,7 +5,7 @@
         "title": "Add TIS Control",
         "description": "What do you want to add?",
         "menu_options": {
-          "gateway": "A TIS bus gateway (lighting, curtains, AC panels, scenes)",
+          "gateway": "A TIS bus gateway (lighting, curtains, climate, sensors, scenes)",
           "vrf": "TIS-VRF-AC gateways (each VRF indoor unit on its own)"
         }
       },
@@ -199,6 +199,34 @@
     "sensor": {
       "vrf_fault_code": {
         "name": "Fault code"
+      }
+    },
+    "fan": {
+      "purifier": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "auto": "Auto",
+              "sleep": "Sleep",
+              "turbo": "Turbo",
+              "manual": "Manual"
+            }
+          }
+        }
+      }
+    },
+    "humidifier": {
+      "dehumidifier": {
+        "state_attributes": {
+          "mode": {
+            "state": {
+              "dry": "Dry",
+              "manual": "Manual",
+              "sleep": "Sleep",
+              "auto": "Auto"
+            }
+          }
+        }
       }
     }
   },

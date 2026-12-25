@@ -11,6 +11,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
+from . import appliances
 from .const import DOMAIN
 from .hub import TISHub
 
@@ -43,6 +44,21 @@ class TISEntity(Entity):
         await super().async_added_to_hass()
         self.async_on_remove(self.hub.subscribe(self.address, self.async_write_ha_state))
 
+    async def _async_confirmed(
+        self, opcode: int, content: bytes, reply: int, accepted: Callable[[bytes], bool], read: str
+    ) -> None:
+        """Send a command that the module confirms, then read its new state."""
+        try:
+            confirmed = await self.hub.async_command(self.address, opcode, content, reply, accepted, read)
+        except TISConnectionError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="cannot_send") from err
+        if not confirmed:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="no_confirmation",
+                translation_placeholders={"module": f"{self.address[0]}.{self.address[1]}"},
+            )
+
     def _command(self, send: Callable[..., None], *args: Any) -> None:
         """Send one telegram, turning a closed bus connection into an error the user sees."""
         try:
@@ -66,6 +82,27 @@ class TISSensorEntity(TISEntity):
     @property
     def available(self) -> bool:
         return self.hub.sensor_online(self.address, self.spec["read"])
+
+
+class TISMachineEntity(TISEntity):
+    """An air purifier or dehumidifier, whose whole state comes with one read."""
+
+    @property
+    def available(self) -> bool:
+        return self.hub.sensor_online(self.address, self.spec["read"])
+
+    def state_of(self, field: str) -> Any:
+        return self.hub.sensors.get((*self.address, field))
+
+    async def _async_set(self, functions: dict[int, int]) -> None:
+        for function, value in functions.items():
+            await self._async_confirmed(
+                appliances.OPTION,
+                appliances.machine_command(function, value),
+                appliances.OPTION_REPLY,
+                appliances.machine_accepted,
+                self.spec["read"],
+            )
 
 
 class TISChannelEntity(TISEntity):

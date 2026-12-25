@@ -27,12 +27,13 @@ class FakeGateway:
     sensor_replies: dict[tuple[tuple[int, int], int], str] = {}
     sensor_types: dict[tuple[int, int], int] = {}
     request_hook = None
+    module_levels: dict[tuple[int, int], list[int]] = {}
 
     def __init__(self, host: str, port: int = 6000, **_: object) -> None:
         self.host, self.port = host, port
         self.local_ip = "192.168.1.200"
         self.sent: list[tuple] = []
-        self.levels = {(1, 5): [100, 0, 40, 0, 0, 0], (4, 200): [0] * 20}
+        self.levels = {(1, 5): [100, 0, 40, 0, 0, 0], (4, 200): [0] * 20, **{k: list(v) for k, v in FakeGateway.module_levels.items()}}
         self.listeners: list[Callable[[Telegram], None]] = []
         # What sensor modules answer, by (address, request opcode); a missing one stays silent.
         self.replies: dict[tuple[tuple[int, int], int], str] = dict(FakeGateway.sensor_replies)
@@ -75,7 +76,7 @@ class FakeGateway:
             raise TISConnectionError("not connected")
         if self.on_request is not None:
             self.on_request(opcode, (subnet, device), content)
-        reply = self.replies.get(((subnet, device), opcode))
+        reply = self.replies.get(((subnet, device), opcode, content), self.replies.get(((subnet, device), opcode)))
         if reply is None:
             return None
         self.push((subnet, device), reply_opcode, bytes.fromhex(reply))
@@ -98,6 +99,9 @@ class FakeGateway:
 
     def run_scene(self, subnet: int, device: int, area: int, number: int) -> None:
         self._send("scene", subnet, device, area, number)
+
+    def send(self, opcode: int, subnet: int, device: int, content: bytes = b"") -> None:
+        self._send("raw", int(opcode), subnet, device, content.hex())
 
     def curtain(self, subnet: int, device: int, channel: int, action) -> None:
         self._send("curtain", subnet, device, channel, int(action))
@@ -123,6 +127,7 @@ def fake_gateway() -> Generator[type[FakeGateway]]:
     FakeGateway.sensor_replies = {}
     FakeGateway.sensor_types = {}
     FakeGateway.request_hook = None
+    FakeGateway.module_levels = {}
     FakeGateway.modules = [
         DiscoveredDevice(1, 5, lookup(0x0258), "Living Dimmer"),
         DiscoveredDevice(1, 10, lookup(0x0077), ""),

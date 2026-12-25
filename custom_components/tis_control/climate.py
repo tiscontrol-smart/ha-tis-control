@@ -30,6 +30,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import TISAnyConfigEntry, hvac
 from .const import DOMAIN, KIND_CLIMATE
 from .entity import TISEntity
+from .floor import TISFloorHeating
 from .vrf.climate import VrfClimate
 from .vrf.hub import VrfHub
 
@@ -47,6 +48,9 @@ HA_TO_MODE = {v: k for k, v in MODE_TO_HA.items()}
 FAN_TO_HA = {FanSpeed.AUTO: FAN_AUTO, FanSpeed.LOW: FAN_LOW, FanSpeed.MEDIUM: FAN_MEDIUM, FanSpeed.HIGH: FAN_HIGH}
 HA_TO_FAN = {v: k for k, v in FAN_TO_HA.items()}
 
+# Only thermostats have it; the library has no name for it.
+MODE_DRY = 4
+
 NATIVE_UNITS = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11)
 
 
@@ -58,7 +62,9 @@ async def async_setup_entry(
         async_add_entities(VrfClimate(hub, entry.entry_id, key) for key in hub.units)
         return
     async_add_entities(
-        TISClimate(hub, entry.entry_id, spec) for spec in hub.devices if spec["type"] == KIND_CLIMATE
+        (TISFloorHeating if "zone" in spec else TISClimate)(hub, entry.entry_id, spec)
+        for spec in hub.devices
+        if spec["type"] == KIND_CLIMATE
     )
 
 
@@ -84,6 +90,9 @@ class TISClimate(TISEntity, ClimateEntity):
         super().__init__(*args)
         self._min_celsius = self.spec.get("minTemp", 16)
         self._max_celsius = self.spec.get("maxTemp", 30)
+        self._thermostat: bool = self.address in self.hub.thermostats
+        if self._thermostat:
+            self._attr_hvac_modes = [*self._attr_hvac_modes, HVACMode.DRY]
 
     @property
     def _fahrenheit(self) -> bool:
@@ -124,6 +133,8 @@ class TISClimate(TISEntity, ClimateEntity):
             return None
         if not power:
             return HVACMode.OFF
+        if self._thermostat and self._state.get(PanelType.MODE) == MODE_DRY:
+            return HVACMode.DRY
         try:
             return MODE_TO_HA[AcMode(self._state.get(PanelType.MODE, AcMode.COOL))]
         except ValueError:
@@ -173,6 +184,9 @@ class TISClimate(TISEntity, ClimateEntity):
         return PanelType.COOL_SETPOINT
 
     def _setpoint(self) -> float | None:
+        if self.hvac_mode == HVACMode.DRY:
+            status = self.hub.hvac_status.get(self.address)
+            return None if status is None else status.fourth
         return self._state.get(self._setpoint_kind(self.hvac_mode))
 
     def _room(self) -> float | None:
@@ -207,7 +221,7 @@ class TISClimate(TISEntity, ClimateEntity):
         def current_temperature(self) -> float | None:
             return self._room()
 
-    async def _async_send(self, changes: dict[PanelType, int]) -> None:
+    async def _async_send(self, changes: dict[PanelType, int], dry: int | None = None) -> None:
         if not self._is_module:
             for kind, value in changes.items():
                 self._command(self.hub.gateway.panel, *self.address, kind, value)
@@ -215,7 +229,7 @@ class TISClimate(TISEntity, ClimateEntity):
             self.async_write_ha_state()
             return
         try:
-            confirmed = await self.hub.async_set_hvac(self.address, changes)
+            confirmed = await self.hub.async_set_hvac(self.address, changes, dry)
         except TISConnectionError as err:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="cannot_send") from err
         if not confirmed:
@@ -225,11 +239,15 @@ class TISClimate(TISEntity, ClimateEntity):
                 translation_placeholders={"module": f"{self.address[0]}.{self.address[1]}"},
             )
 
+    @staticmethod
+    def _mode_number(mode: HVACMode) -> int:
+        return MODE_DRY if mode == HVACMode.DRY else HA_TO_MODE[mode]
+
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
             await self._async_send({PanelType.AC_POWER: 0})
         else:
-            await self._async_send({PanelType.AC_POWER: 1, PanelType.MODE: HA_TO_MODE[hvac_mode]})
+            await self._async_send({PanelType.AC_POWER: 1, PanelType.MODE: self._mode_number(hvac_mode)})
 
     async def async_turn_on(self) -> None:
         await self._async_send({PanelType.AC_POWER: 1})
@@ -248,8 +266,11 @@ class TISClimate(TISEntity, ClimateEntity):
             mode = wanted
             changes[PanelType.AC_POWER] = int(wanted != HVACMode.OFF)
             if wanted != HVACMode.OFF:
-                changes[PanelType.MODE] = HA_TO_MODE[wanted]
+                changes[PanelType.MODE] = self._mode_number(wanted)
         if (temp := kwargs.get(ATTR_TEMPERATURE)) is not None:
+            if mode == HVACMode.DRY:
+                await self._async_send(changes, round(temp))
+                return
             changes[self._setpoint_kind(mode)] = round(temp)
         if changes:
             await self._async_send(changes)

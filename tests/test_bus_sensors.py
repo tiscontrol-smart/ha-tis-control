@@ -185,6 +185,6 @@ async def test_reconfigure_adds_sensors_to_an_old_entry(hass: HomeAssistant, sen
         assert result["reason"] == "reconfigure_successful"
         await hass.async_block_till_done()
         devices = entry.data[CONF_DEVICES]
-        assert devices[0] == old[0] and len(devices) == 1 + 26
+        assert devices[0] == old[0] and len(devices) == 1 + 26 + 1  # and the infrared AC control of 4.57
         assert {d["module"] for d in devices if d["device"] == 200} == {"My panel"}
     assert hass.states.get("binary_sensor.my_panel_input_1").state == STATE_ON

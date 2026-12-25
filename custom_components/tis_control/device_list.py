@@ -15,47 +15,99 @@ from typing import Any
 
 from tis_smartbus import Category, DiscoveredDevice
 
-from .const import KIND_CLIMATE, KIND_LIGHT, KIND_SCENE, KIND_SWITCH, KINDS
+from . import products
+from .const import (
+    KIND_BINARY_SENSOR,
+    KIND_CLIMATE,
+    KIND_COVER,
+    KIND_LIGHT,
+    KIND_SCENE,
+    KIND_SENSOR,
+    KIND_SWITCH,
+    KINDS,
+)
 
 
 class InvalidDeviceList(ValueError):
     """The pasted Studio export could not be used."""
 
 
-def has_outputs(mod: DiscoveredDevice) -> bool:
-    return mod.device_type.category in (Category.DIMMER, Category.RELAY)
-
-
 def from_discovery(
-    found: list[DiscoveredDevice], channel_counts: dict[tuple[int, int], int] | None = None
+    found: list[DiscoveredDevice], answers: dict[tuple[int, int], products.Answers] | None = None
 ) -> list[dict[str, Any]]:
-    """Entities for every module whose outputs we can infer from its type.
-
-    ``channel_counts`` comes from asking each output module how many channels it has; it wins over
-    the device-type table, which does not know every model.
-    """
-    channel_counts = channel_counts or {}
+    """Entities for everything the modules can do, from their type and what they said about themselves."""
+    answers = answers or {}
     out: list[dict[str, Any]] = []
     for mod in found:
         dtype = mod.device_type
-        module = mod.name or f"{dtype.model} {mod.subnet}.{mod.device}"
-        common = {"subnet": mod.subnet, "device": mod.device, "module": module, "model": dtype.model}
-        channels = channel_counts.get(mod.address) or dtype.channels
-        if has_outputs(mod) and channels:
-            dimmable = dtype.category is Category.DIMMER
-            for ch in range(1, channels + 1):
-                out.append({
-                    **common,
-                    "id": f"{mod.subnet}_{mod.device}_{ch}",
-                    "name": f"Channel {ch}",
-                    "type": KIND_LIGHT if dimmable else KIND_SWITCH,
-                    "channel": ch,
-                    "dimmable": dimmable,
-                })
-        elif dtype.category is Category.HVAC:
-            out.append({**common, "id": f"{mod.subnet}_{mod.device}_ac", "name": "Air conditioner",
-                        "type": KIND_CLIMATE})
+        model = products.model_of(dtype)
+        profile = products.profile_of(dtype)
+        answer = answers.get(mod.address) or products.Answers()
+        prefix = f"{mod.subnet}_{mod.device}"
+        common = {
+            "subnet": mod.subnet,
+            "device": mod.device,
+            "module": mod.name or f"{model} {mod.subnet}.{mod.device}",
+            "model": model,
+        }
+        used = products.outputs(dtype, answer)
+        for ch in sorted((*used.relays, *used.dimmers)):
+            dimmable = ch in used.dimmers
+            out.append({
+                **common,
+                "id": f"{prefix}_{ch}",
+                "name": f"Channel {ch}",
+                "type": KIND_LIGHT if dimmable else KIND_SWITCH,
+                "channel": ch,
+                "dimmable": dimmable,
+            })
+        for opening, closing in used.curtains:
+            out.append({
+                **common,
+                "id": f"{prefix}_curtain_{closing}",
+                "name": f"Curtain {closing}-{opening}" if closing < opening else f"Curtain {opening}-{closing}",
+                "type": KIND_COVER,
+                "open": opening,
+                "close": closing,
+            })
+        if profile.motor:
+            out.append({
+                **common,
+                "id": f"{prefix}_motor",
+                "name": "Motor",
+                "type": KIND_COVER,
+                "channel": 1,
+                "motor": True,
+                "position": profile.position and bool(answer.levels),
+            })
+        if dtype.category is Category.HVAC:
+            out.append({**common, "id": f"{prefix}_ac", "name": "Air conditioner", "type": KIND_CLIMATE})
+        elif answer.thermostat:
+            out.append({**common, "id": f"{prefix}_ac", "name": "Air conditioner", "type": KIND_CLIMATE,
+                        "thermostat": True})
+        for zone, (low, high) in answer.floor.items():
+            out.append({
+                **common,
+                "id": f"{prefix}_floor_{zone}",
+                "name": f"Floor heating {zone + 1}" if profile.floor_zones > 1 else "Floor heating",
+                "type": KIND_CLIMATE,
+                "read": f"floor_{zone}",
+                "zone": zone,
+                "minTemp": low,
+                "maxTemp": high,
+            })
     return out
+
+
+def additions(devices: list[dict[str, Any]], found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What a newer version can control on modules an older one could not, for an existing device list.
+
+    Modules that already have a control keep exactly what they have: their entities may be in use, and a list
+    imported from TIS Studio leaves channels out on purpose.
+    """
+    sensors = (KIND_SENSOR, KIND_BINARY_SENSOR)
+    controlled = {(d["subnet"], d["device"]) for d in devices if d["type"] not in sensors}
+    return [d for d in found if (d["subnet"], d["device"]) not in controlled]
 
 
 def _int(entry: dict[str, Any], key: str, lo: int, hi: int) -> int:

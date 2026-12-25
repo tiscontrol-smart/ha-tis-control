@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
@@ -25,7 +24,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
 )
 
-from . import bus_sensors
+from . import bus_sensors, products
 from .const import (
     CONF_BAUDRATE,
     CONF_CAPABILITIES,
@@ -43,13 +42,12 @@ from .const import (
     DISCOVERY_TIMEOUT,
     DOMAIN,
     KIND_VRF,
-    MAX_PARALLEL_READS,
 )
 from .device_list import (
     InvalidDeviceList,
+    additions,
     from_discovery,
     from_studio_json,
-    has_outputs,
 )
 from .vrf.discovery import FoundGateway, async_discover, parse_numbers
 from .vrf.modbus import (
@@ -83,7 +81,7 @@ async def _async_discover(gateway: TISGateway) -> list[DiscoveredDevice]:
     for _ in range(DISCOVERY_PASSES):
         for module in await gateway.discover(DISCOVERY_TIMEOUT):
             known = found.get(module.address)
-            if known is None or (_controllable(module) and not _controllable(known)):
+            if known is None or _priority(module) > _priority(known):
                 if known is not None and not module.name:
                     module.name = known.name
                 found[module.address] = module
@@ -98,8 +96,11 @@ DEFAULT_SYSTEMS = "0-7"
 DEFAULT_MODBUS_PORT = 502
 
 
-def _controllable(module: DiscoveredDevice) -> bool:
-    return has_outputs(module) or module.device_type.category is Category.HVAC
+def _priority(module: DiscoveredDevice) -> int:
+    """Which of two modules on one address to keep: dimmers, relays and HVAC, then panels, then the rest."""
+    if module.device_type.category in (Category.DIMMER, Category.RELAY, Category.HVAC):
+        return 2
+    return int(products.controllable(module.device_type))
 
 
 class TISConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -109,7 +110,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         self._host = ""
         self._port = DEFAULT_PORT
         self._found: list[DiscoveredDevice] = []
-        self._channel_counts: dict[tuple[int, int], int] = {}
+        self._answers: dict[tuple[int, int], products.Answers] = {}
         self._sensors: list[dict[str, Any]] = []
         self._vrf: dict[str, Any] = {}
         self._vrf_found: list[FoundGateway] = []
@@ -132,7 +133,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 await gateway.connect()
                 self._found = await _async_discover(gateway)
-                await self._count_channels(gateway)
+                self._answers = await products.async_ask(gateway, self._found)
                 self._sensors = await bus_sensors.async_probe(gateway, self._found)
             except TISConnectionError:
                 errors["base"] = "cannot_connect"
@@ -164,7 +165,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_discovered(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        devices = bus_sensors.merge(from_discovery(self._found, self._channel_counts), self._sensors)
+        devices = bus_sensors.merge(from_discovery(self._found, self._answers), self._sensors)
         if not devices:
             return self.async_abort(reason="nothing_controllable")
         return self._create(devices)
@@ -188,7 +189,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Point an entry at a different gateway (new IP, etc.) and add sensors it does not have yet."""
+        """Point an entry at a different gateway (new IP, etc.) and add what it does not have yet."""
         entry = self._get_reconfigure_entry()
         if entry.data.get(CONF_KIND) == KIND_VRF:
             return self.async_abort(reason="vrf_reconfigure")
@@ -203,6 +204,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             try:
                 await gateway.connect()
                 heard = await _async_discover(gateway)
+                answers = await products.async_ask(gateway, heard)
                 sensors = await bus_sensors.async_probe(gateway, heard)
             except TISConnectionError:
                 errors["base"] = "cannot_connect"
@@ -211,6 +213,10 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors and not heard:
                 errors["base"] = "no_devices"
             if not errors:
+                devices = entry.data[CONF_DEVICES]
+                # Not the dimmers, relays and HVAC modules every version knew: those were left out on purpose.
+                newer = [m for m in heard if _priority(m) == 1]
+                new = [*additions(devices, from_discovery(newer, answers)), *sensors]
                 return self.async_update_reload_and_abort(
                     entry,
                     unique_id=unique_id,
@@ -218,7 +224,7 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
                     data_updates={
                         CONF_HOST: host,
                         CONF_PORT: port,
-                        CONF_DEVICES: bus_sensors.merge(entry.data[CONF_DEVICES], sensors),
+                        CONF_DEVICES: bus_sensors.merge(devices, new),
                     },
                 )
         return self.async_show_form(
@@ -231,22 +237,6 @@ class TISConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
             errors=errors,
         )
-
-    async def _count_channels(self, gateway: TISGateway) -> None:
-        """Ask each output module how many channels it has (read-only)."""
-        modules = [m for m in self._found if has_outputs(m)]
-        # A few at a time, like the hub: the bus answers one read after another, so asking every
-        # module at once would leave the last replies of a big site outside the read timeout.
-        slots = asyncio.Semaphore(MAX_PARALLEL_READS)
-
-        async def read(module: DiscoveredDevice) -> list[int] | None:
-            async with slots:
-                return await gateway.read_channels(module.subnet, module.device)
-
-        replies = await asyncio.gather(*(read(m) for m in modules))
-        self._channel_counts = {
-            m.address: len(levels) for m, levels in zip(modules, replies, strict=True) if levels
-        }
 
     def _site_already_configured(self, devices: list[dict[str, Any]]) -> bool:
         """Return True if an existing entry already has any of these modules."""
